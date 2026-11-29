@@ -1,17 +1,19 @@
 # HPU Dashcam & Telemetry Monitoring System
 
-A comprehensive vehicle monitoring dashboard built with Laravel, React (Inertia.js), and Tailwind CSS. This system integrates seamlessly with the **CMSV6 platform** for real-time dashcam streaming, GPS tracking, and telemetry data processing.
+A comprehensive vehicle monitoring dashboard built with Laravel, React (Inertia.js), and Tailwind CSS. This system integrates seamlessly with the **CMSV6 platform** for real-time dashcam streaming, GPS tracking, geofence spatial monitoring, and telemetry data processing.
 
 ## 🚀 Key Features
 
 - **Live Video Streaming:** Dual-channel camera support (CAM 1 - Front, CAM 2 - Cabin) directly streamed via CMSV6 media server with low-latency optimizations.
-- **Real-time GPS & Telemetry:** Live tracking of vehicle coordinates on interactive maps (Pigeon Maps / Leaflet). Monitors live metrics including speed, fuel level, and satellite locks.
+- **Real-time GPS & Telemetry:** Live tracking of vehicle coordinates on interactive maps (Pigeon Maps / Leaflet). Monitors live metrics including speed, fuel level, and cycle time averages.
+- **Geofence & Spatial Dispatch:** Dedicated geofence management page (`/dashboard/geofence`) with satellite map, zone categorization (Pit Loading, Disposal, Fasilitas, Infrastruktur), individual zone show/hide visibility control, zone editing, draw-on-map mode, and 1,450+ operational perimeter points across HPA (Berau) and BDA (Barito) sites.
 - **Alarm & Event Center:** Synchronization with CMSV6 Alarm Center to track critical ADAS and DMS events such as:
   - Fierce Driving (Harsh Acceleration, Harsh Braking, Sharp Turn)
   - G-Sensor & Crash Alarms
   - Fatigue Driving & Driver Distraction
   - Overspeed warnings
 - **Driver Management:** Interface for driver check-in, real-time facial/passenger detection state management, and target driver tracking.
+- **Fleet Cycle Dashboard:** Real-time hauling cycle monitoring for 137 fleet units across two mining sites, with CMSV6 device synchronization.
 - **Background Telemetry Worker:** Custom artisan command (`dashcam:monitor-telemetry`) to continuously poll and process real-time status and active alarms.
 
 ## 🛠️ Tech Stack
