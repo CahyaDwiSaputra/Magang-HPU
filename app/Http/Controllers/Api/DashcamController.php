@@ -901,14 +901,16 @@ class DashcamController extends Controller
             $dumpingGeofenceId = $dumpingGeofence?->id;
         }
 
-        $loadingTime     = (int) $request->input('loading_time', 180);       // detik (3 menit)
-        $travelLoadTime  = (int) $request->input('travel_load_time', 480);   // detik (8 menit)
-        $dumpingTime     = (int) $request->input('dumping_time', 90);        // detik (1.5 menit)
-        $travelEmptyTime = (int) $request->input('travel_empty_time', 420);  // detik (7 menit)
+        $loadingTime     = (int) $request->input('loading_time', 180);       // detik (LT)
+        $travelLoadTime  = (int) $request->input('travel_load_time', 480);   // detik (TLT)
+        $dumpingTime     = (int) $request->input('dumping_time', 90);        // detik (DT)
+        $travelEmptyTime = (int) $request->input('travel_empty_time', 420);  // detik (TET)
+        $spottingTime    = (int) $request->input('spotting_time', 30);       // detik (ST)
         $distanceKm      = (float) $request->input('distance_km', 2.4);
         $ptoConfirmed    = (bool) $request->input('pto_confirmed', true);
+        $status          = $request->input('status', 'completed');
 
-        $totalCycleSeconds = $loadingTime + $travelLoadTime + $dumpingTime + $travelEmptyTime;
+        $totalCycleSeconds = $loadingTime + $travelLoadTime + $dumpingTime + $travelEmptyTime + $spottingTime;
         $cycleTimeMinutes  = (float) $request->input('cycle_time_minutes', round($totalCycleSeconds / 60, 1));
 
         $log = \App\Models\RitasiLog::create([
@@ -925,7 +927,7 @@ class DashcamController extends Controller
             'cycle_time_minutes'  => $cycleTimeMinutes,
             'distance_km'         => $distanceKm,
             'pto_confirmed'       => $ptoConfirmed,
-            'status'              => 'completed',
+            'status'              => $status,
             'entered_at'          => now(),
         ]);
 
@@ -1190,6 +1192,193 @@ class DashcamController extends Controller
             'status' => 'ok',
             'total'  => $locations->count(),
             'data'   => $locations,
+        ]);
+    }
+
+    /**
+     * POST /api/dashcam/ritasi/complete-return
+     * Menyelesaikan siklus Travel Kosong saat unit kembali memasuki Geofence PIT (PPTX Slide 25)
+     */
+    public function completeRitasiReturn(Request $request): JsonResponse
+    {
+        $deviceId        = (string) $request->input('device_id', '');
+        $travelEmptyTime = max(30, (int) $request->input('travel_empty_time', 420));
+        $spottingTime    = max(0, (int) $request->input('spotting_time', 30));
+
+        $pending = \App\Models\RitasiLog::where('device_id', $deviceId)
+            ->whereDate('entered_at', \Carbon\Carbon::today())
+            ->orderByDesc('entered_at')
+            ->first();
+
+        if (!$pending) {
+            return response()->json(['status' => 'ignored', 'message' => 'Tidak ada siklus ritasi terbuka.']);
+        }
+
+        $totalSec = ($pending->loading_time ?? 180)
+            + ($pending->travel_load_time ?? 480)
+            + ($pending->dumping_time ?? 90)
+            + $travelEmptyTime
+            + $spottingTime;
+
+        $pending->update([
+            'travel_empty_time'  => $travelEmptyTime,
+            'cycle_time_minutes' => round($totalSec / 60, 1),
+            'status'             => 'completed',
+        ]);
+
+        return response()->json([
+            'status'             => 'ok',
+            'id'                 => $pending->id,
+            'travel_empty_time'  => $travelEmptyTime,
+            'cycle_time_minutes' => $pending->cycle_time_minutes,
+        ]);
+    }
+
+    /**
+     * GET /api/dashcam/fleet-analytics
+     * Perhitungan Produktivitas Alat Berat (Slide 5 & 6), Match Factor (Slide 7), & Notifikasi Operasional (Slide 27)
+     */
+    public function getFleetAnalytics(Request $request): JsonResponse
+    {
+        $site = strtoupper((string) $request->query('site', 'ALL'));
+        $today = \Carbon\Carbon::today();
+
+        // Ambil ritasi hari ini untuk kalkulasi rata-rata CT aktual
+        $todayLogs = \App\Models\RitasiLog::whereDate('entered_at', $today)->get();
+        $truckFactors = \App\Models\TruckFactorModel::all()->pluck('truck_factor', 'model_number')->toArray();
+
+        $avgLt  = $todayLogs->count() > 0 ? round($todayLogs->avg('loading_time') ?: 180) : 180;
+        $avgTlt = $todayLogs->count() > 0 ? round($todayLogs->avg('travel_load_time') ?: 480) : 480;
+        $avgDt  = $todayLogs->count() > 0 ? round($todayLogs->avg('dumping_time') ?: 90) : 90;
+        $avgTet = $todayLogs->count() > 0 ? round($todayLogs->avg('travel_empty_time') ?: 420) : 420;
+        $avgSt  = 35; // Spotting Time rata-rata (detik)
+        $ctSeconds = max(120, $avgLt + $avgTlt + $avgDt + $avgTet + $avgSt);
+        $ctMinutes = round($ctSeconds / 60, 2);
+
+        // Slide 5 & 6: Q_h = (3600 / CT_detik) * q * FK
+        // Gunakan kapasitas vessel rata-rata fleet (HD785/777=40 BCM, FMX=30, Scania=24, DT=20) & FK = 0.85
+        $fk = 0.85;
+        $avgVesselQ = 26.5;
+        $qhPerUnit = round((3600 / $ctSeconds) * $avgVesselQ * $fk, 2);
+
+        // Produktivitas Loader (Excavator): misal PC2000/PC1250 bucket ~ 8.5 BCM, CT loader 24 detik, FK 0.85
+        $loaderBucket = 8.5;
+        $loaderCtSec  = 24;
+        $qlPerLoader  = round((3600 / $loaderCtSec) * $loaderBucket * $fk, 2); // ~1083.75 BCM/jam
+
+        // Jumlah alat angkut aktif per site dari master armada base
+        $fleetPath = storage_path('app/cmsv6_base_fleet.json');
+        $baseFleet = file_exists($fleetPath) ? (json_decode(file_get_contents($fleetPath), true) ?: []) : [];
+        if ($site !== 'ALL') {
+            $baseFleet = array_values(array_filter($baseFleet, fn($v) => strtoupper($v['site'] ?? '') === $site));
+        }
+
+        $totalHaulers = count(array_filter($baseFleet, fn($v) => in_array($v['type'] ?? 'DT', ['DT', 'HD'], true)));
+        $totalLoaders = max(1, count(array_filter($baseFleet, fn($v) => ($v['type'] ?? '') === 'EXCA')) ?: (int) max(2, round($totalHaulers / 14)));
+        $activeHaulersPerLoader = $totalLoaders > 0 ? round($totalHaulers / $totalLoaders, 1) : 12;
+
+        // Slide 7: Match Factor MF = (Na * Qh) / Ql
+        $matchFactor = $qlPerLoader > 0 ? round(($activeHaulersPerLoader * $qhPerUnit) / $qlPerLoader, 2) : 1.0;
+
+        if ($matchFactor < 0.95) {
+            $mfStatus = 'UNDER_TRUCKED';
+            $mfLabel  = 'MF < 1 (Alat Muat Menunggu)';
+            $mfDesc   = 'Kekurangan alat angkut (DT/HD) di front sehingga Excavator menunggu.';
+        } elseif ($matchFactor > 1.05) {
+            $mfStatus = 'OVER_TRUCKED';
+            $mfLabel  = 'MF > 1 (Alat Angkut Mengantri)';
+            $mfDesc   = 'Kelebihan alat angkut (DT/HD) sehingga terjadi antrian di loading point.';
+        } else {
+            $mfStatus = 'BALANCED';
+            $mfLabel  = 'MF = 1 (Seimbang / Optimal)';
+            $mfDesc   = 'Alat muat dan alat angkut serasi, tidak ada antrian maupun waktu tunggu.';
+        }
+
+        // Slide 27: Target Ritasi Plan vs Aktual per shift
+        $hourElapsed = max(1, (int) now('Asia/Makassar')->format('H') >= 6 ? ((int) now('Asia/Makassar')->format('H') - 6 + 1) : ((int) now('Asia/Makassar')->format('H') + 6));
+        $ritasiActual = $todayLogs->count();
+        $ritasiPlan   = max(10, (int) round($totalHaulers * 0.45 * $hourElapsed));
+
+        return response()->json([
+            'status' => 'ok',
+            'site'   => $site,
+            'cycle_time' => [
+                'loading_time_sec'      => $avgLt,
+                'travel_load_time_sec'  => $avgTlt,
+                'dumping_time_sec'      => $avgDt,
+                'travel_empty_time_sec' => $avgTet,
+                'spotting_time_sec'     => $avgSt,
+                'total_seconds'         => $ctSeconds,
+                'total_minutes'         => $ctMinutes,
+            ],
+            'productivity' => [
+                'vessel_capacity_bcm' => $avgVesselQ,
+                'correction_factor'   => $fk,
+                'hauler_qh_bcm_hr'    => $qhPerUnit,
+                'loader_ql_bcm_hr'    => $qlPerLoader,
+                'total_haulers'       => $totalHaulers,
+                'total_loaders'       => $totalLoaders,
+                'haulers_per_loader'  => $activeHaulersPerLoader,
+                'fleet_output_bcm_hr' => round($qhPerUnit * $totalHaulers, 1),
+                'truck_factors_count' => count($truckFactors),
+            ],
+            'match_factor' => [
+                'value'  => $matchFactor,
+                'status' => $mfStatus,
+                'label'  => $mfLabel,
+                'desc'   => $mfDesc,
+            ],
+            'ritasi_plan_vs_actual' => [
+                'plan'   => $ritasiPlan,
+                'actual' => $ritasiActual,
+                'gap'    => $ritasiActual - $ritasiPlan,
+                'is_below_plan' => $ritasiActual < $ritasiPlan,
+            ],
+        ]);
+    }
+
+    /**
+     * GET /api/dashcam/unit-configs (PPTX Slide 22, 23, 24, 28)
+     */
+    public function getUnitConfigs(): JsonResponse
+    {
+        $path = storage_path('app/unit_configs.json');
+        $configs = file_exists($path) ? (json_decode(file_get_contents($path), true) ?: []) : [];
+        return response()->json(['status' => 'ok', 'data' => $configs]);
+    }
+
+    /**
+     * POST /api/dashcam/unit-config (PPTX Slide 22, 23, 24, 28)
+     * Setting pengawas, operator, status unit, job unit, material, & vessel capacity
+     */
+    public function saveUnitConfig(Request $request): JsonResponse
+    {
+        $unitKey = (string) ($request->input('unit_id') ?: $request->input('device_no'));
+        if (!$unitKey) {
+            return response()->json(['status' => 'error', 'message' => 'unit_id wajib diisi'], 422);
+        }
+
+        $path = storage_path('app/unit_configs.json');
+        $configs = file_exists($path) ? (json_decode(file_get_contents($path), true) ?: []) : [];
+
+        $existing = $configs[$unitKey] ?? [];
+        $configs[$unitKey] = array_merge($existing, array_filter([
+            'manual_status'   => $request->input('manual_status'),
+            'job_unit'        => $request->input('job_unit'),
+            'material'        => $request->input('material'),
+            'supervisor'      => $request->input('supervisor'),
+            'operator_name'   => $request->input('operator_name'),
+            'vessel_capacity' => $request->input('vessel_capacity'),
+            'updated_at'      => now()->toIso8601String(),
+        ], fn($v) => $v !== null && $v !== ''));
+
+        file_put_contents($path, json_encode($configs, JSON_PRETTY_PRINT));
+        Cache::forget('cmsv6_online_map_v6');
+
+        return response()->json([
+            'status' => 'ok',
+            'unit_id' => $unitKey,
+            'config' => $configs[$unitKey],
         ]);
     }
 }

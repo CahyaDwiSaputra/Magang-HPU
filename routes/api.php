@@ -215,7 +215,11 @@ Route::controller(DashcamController::class)->prefix("/dashcam")->withoutMiddlewa
     Route::match(["put", "post"], "/geofences/{id}", "updateGeofence");
     Route::get("/ritasi-today", "getRitasiToday");
     Route::post("/ritasi/record", "recordRitasi");
+    Route::post("/ritasi/complete-return", "completeRitasiReturn");
     Route::post("/ritasi/reset", "resetRitasi");
+    Route::get("/fleet-analytics", "getFleetAnalytics");
+    Route::get("/unit-configs", "getUnitConfigs");
+    Route::post("/unit-config", "saveUnitConfig");
 });
 
 // CMSV6 PROXY — semua request ke server CMSV6 dilewatkan melalui backend (menghindari CORS)

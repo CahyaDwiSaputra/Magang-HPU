@@ -140,11 +140,11 @@ class CmsV6ProxyController extends Controller
         }
 
         // Ambil status real-time langsung dari server CMSV6 HPU Monitoring (10.10.0.33:8088)
-        $statusMap = Cache::remember('cmsv6_online_map_v5', 10, function() use ($vehicles) {
+        $statusMap = Cache::remember('cmsv6_online_map_v6', 10, function() use ($vehicles) {
             $map = [];
             $devIds = array_filter(array_column($vehicles, 'deviceNo'));
             
-            // 1. Batch query device status (GPS, speed, online, last time gt) in chunks of 50
+            // 1. Batch query device status (GPS, speed, online, s1 ACC/Engine, lc odometer, ft fuel, gd satellites) in chunks of 50
             if (!empty($devIds)) {
                 $chunks = array_chunk($devIds, 50);
                 foreach ($chunks as $chunk) {
@@ -156,13 +156,19 @@ class CmsV6ProxyController extends Controller
                         foreach ($stRes['status'] as $st) {
                             $id = $st['id'] ?? '';
                             if ($id) {
+                                $s1 = (int) ($st['s1'] ?? 0);
+                                $s2 = (int) ($st['s2'] ?? 0);
                                 $map[$id] = [
-                                    'status_raw' => $st,
                                     'ol'         => ($st['ol'] ?? 0) == 1,
                                     'sp'         => ($st['sp'] ?? 0) / 10.0,
                                     'gt'         => $st['gt'] ?? null,
                                     'lat'        => isset($st['lat']) ? $st['lat'] / 1000000.0 : null,
                                     'lng'        => isset($st['lng']) ? $st['lng'] / 1000000.0 : null,
+                                    'engine_on'  => ($s1 & 1) === 1,
+                                    'pto_on'     => ($s2 & 1) === 1,
+                                    'fuel'       => (float) ($st['ft'] ?? 0),
+                                    'odometer'   => round(((float) ($st['lc'] ?? 0)) / 1000.0, 2),
+                                    'satellites' => (int) ($st['gd'] ?? 0),
                                 ];
                             }
                         }
@@ -172,19 +178,42 @@ class CmsV6ProxyController extends Controller
             return $map;
         });
 
+        // Muat geofences operasional & konfigurasi unit (Slide 22-28) untuk status otomatis & manual
+        $opGeofences = Cache::remember('hpu_op_geofences_v1', 60, function () {
+            try {
+                return \App\Models\Geofence::where('type', '!=', 'road')->get(['id', 'name', 'type', 'latitude', 'longitude', 'radius', 'material', 'site'])->toArray();
+            } catch (\Throwable $e) {
+                return [];
+            }
+        });
+
+        $unitConfigsPath = storage_path('app/unit_configs.json');
+        $unitConfigs = file_exists($unitConfigsPath) ? (json_decode(file_get_contents($unitConfigsPath), true) ?: []) : [];
+
+        // Cek jam pergantian shift (05:45-06:15 dan 17:45-18:15 WITA) untuk status Change Shift (Slide 24)
+        $witaHourMin = (int) now('Asia/Makassar')->format('Hi');
+        $isChangeShiftWindow = ($witaHourMin >= 545 && $witaHourMin <= 615) || ($witaHourMin >= 1745 && $witaHourMin <= 1815);
+
         $availCount = 0;
         $lostCount  = 0;
         $notAvailCount = 0;
 
         foreach ($vehicles as &$v) {
             $devId = $v['deviceNo'] ?? '';
+            $unitId = $v['id'] ?? $devId;
             $info = $statusMap[$devId] ?? null;
-            
-            $isOnline = $info['ol'] ?? false;
-            $lastSeen = $info['gt'] ?? null;
-            $speed    = $info['sp'] ?? 0;
-            $lat      = $info['lat'] ?? null;
-            $lng      = $info['lng'] ?? null;
+            $cfg  = $unitConfigs[$unitId] ?? ($unitConfigs[$devId] ?? []);
+
+            $isOnline   = $info['ol'] ?? false;
+            $lastSeen   = $info['gt'] ?? null;
+            $speed      = $info['sp'] ?? 0;
+            $lat        = $info['lat'] ?? null;
+            $lng        = $info['lng'] ?? null;
+            $engineOn   = $info['engine_on'] ?? ($speed > 0 || $isOnline);
+            $ptoOn      = $info['pto_on'] ?? false;
+            $fuel       = $info['fuel'] ?? 0;
+            $odometer   = $info['odometer'] ?? 0;
+            $satellites = $info['satellites'] ?? 0;
 
             if ($isOnline) {
                 // Unit sedang online dan streaming video HD live tersedia
@@ -212,8 +241,75 @@ class CmsV6ProxyController extends Controller
                 $notAvailCount++;
             }
 
-            $v['last_seen'] = $lastSeen;
-            $v['speed']     = $speed;
+            // Evaluasi geofence aktif & state siklus ritasi (Slide 25)
+            $activeZone = null;
+            if ($lat !== null && $lng !== null && $lat != 0 && $lng != 0) {
+                foreach ($opGeofences as $gf) {
+                    $dLat = deg2rad(((float) $gf['latitude']) - $lat);
+                    $dLng = deg2rad(((float) $gf['longitude']) - $lng);
+                    $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat)) * cos(deg2rad((float) $gf['latitude'])) * sin($dLng / 2) ** 2;
+                    $dist = 6371000 * 2 * atan2(sqrt($a), sqrt(1 - $a));
+                    if ($dist <= (float) ($gf['radius'] ?: 150)) {
+                        $activeZone = $gf;
+                        break;
+                    }
+                }
+            }
+
+            // Penentuan status operasional otomatis berdasar PPTX Slide 23, 24, 25, 29
+            $haulingStage = 'IDLE';
+            $opStatus = 'STANDBY';
+            if (!empty($cfg['manual_status']) && $cfg['manual_status'] !== 'AUTO') {
+                $opStatus = strtoupper($cfg['manual_status']);
+            } elseif ($isOnline) {
+                $isExca = ($v['type'] ?? '') === 'EXCA' || str_starts_with((string) $unitId, 'EX');
+                if ($activeZone && ($activeZone['type'] ?? '') === 'loading' && $speed <= 2 && $engineOn) {
+                    $haulingStage = 'LOADING';
+                    $opStatus = $isExca ? 'WORKING' : 'WORKING';
+                } elseif ($activeZone && ($activeZone['type'] ?? '') === 'dumping' && $engineOn) {
+                    $haulingStage = 'DUMPING';
+                    $opStatus = 'TRAVEL_ISI';
+                } elseif ($speed > 2 && $engineOn) {
+                    $haulingStage = 'TRAVEL_ISI';
+                    $opStatus = $isExca ? 'WORKING' : 'TRAVEL_ISI';
+                } elseif ($speed <= 2 && $engineOn) {
+                    // Slide 24 & 25: Idling = Speed 0 Engine On
+                    $haulingStage = 'IDLING';
+                    $opStatus = 'IDLING';
+                } else {
+                    $opStatus = $isChangeShiftWindow ? 'CHANGE_SHIFT' : 'STANDBY';
+                }
+            } elseif ($v['dashcam_status'] === 'LOST_CONNECTION') {
+                $opStatus = 'IDLING';
+            } else {
+                $opStatus = $isChangeShiftWindow ? 'CHANGE_SHIFT' : 'STANDBY';
+            }
+
+            // Kapasitas vessel standar berdasar Truck Factor HPU (Slide 6 & ms_truck_factor)
+            $modelUpper = strtoupper((string) ($v['model'] ?? ''));
+            $vesselCap = 20;
+            if (str_contains($modelUpper, '777') || str_contains($modelUpper, '785')) $vesselCap = 40;
+            elseif (str_contains($modelUpper, 'FMX')) $vesselCap = 30;
+            elseif (str_contains($modelUpper, 'P460') || str_contains($modelUpper, 'SCANIA')) $vesselCap = 24;
+            elseif (str_contains($modelUpper, 'HD465')) $vesselCap = 23;
+            elseif (($v['type'] ?? '') === 'EXCA') $vesselCap = 12;
+
+            $v['last_seen']          = $lastSeen;
+            $v['speed']              = $speed;
+            $v['engine_on']          = $engineOn;
+            $v['pto_on']             = $ptoOn || ($haulingStage === 'DUMPING');
+            $v['fuel_level']         = $fuel;
+            $v['odometer_km']        = $odometer;
+            $v['satellites']         = $satellites;
+            $v['operational_status'] = $opStatus;
+            $v['hauling_stage']      = $haulingStage;
+            $v['active_geofence']    = $activeZone ? ['id' => $activeZone['id'], 'name' => $activeZone['name'], 'type' => $activeZone['type']] : null;
+            $v['job_unit']           = $cfg['job_unit'] ?? (($v['type'] ?? '') === 'FT' ? 'Refueling Support' : (str_contains($modelUpper, 'COAL') ? 'Coal Hauling' : 'OB Removal'));
+            $v['material']           = $cfg['material'] ?? ($activeZone['material'] ?? (str_contains((string) $unitId, 'COAL') ? 'COAL' : 'OB'));
+            $v['supervisor']         = $cfg['supervisor'] ?? 'Rahmat H. (Pengawas Pit)';
+            $v['manual_status']      = $cfg['manual_status'] ?? 'AUTO';
+            $v['vessel_capacity']    = (float) ($cfg['vessel_capacity'] ?? $vesselCap);
+
             if ($lat !== null && $lng !== null) {
                 $v['latitude']  = $lat;
                 $v['longitude'] = $lng;

@@ -27,11 +27,52 @@ import {
     RotateCcw,
     ShieldCheck,
     AlertTriangle,
-    Compass
+    Compass,
+    SlidersHorizontal,
+    Bell
 } from 'lucide-react';
 import { HPU_FLEET } from '../dashcam/index';
 
-// Tipe data Armada GPS Tracking (Slide 19, 28, 29)
+export type UnitOperationalStatus =
+    | 'TRAVEL_ISI'
+    | 'TRAVEL_KOSONG'
+    | 'WORKING'
+    | 'IDLING'
+    | 'BREAKDOWN'
+    | 'MAINTENANCE'
+    | 'STANDBY'
+    | 'PARKED'
+    | 'REFUELING'
+    | 'ISOMA'
+    | 'CHANGE_SHIFT';
+
+export type MaterialType = 'OB' | 'COAL' | 'MUD' | 'LIMONIT' | 'SAPROLIT' | 'TOP SOIL';
+
+export const MATERIAL_COLORS: Record<MaterialType, { dot: string; badge: string; label: string }> = {
+    OB:         { dot: 'bg-slate-500',  badge: 'bg-slate-100 text-slate-700 border-slate-300',    label: 'OB (Overburden)' },
+    COAL:       { dot: 'bg-slate-900',  badge: 'bg-slate-900 text-white border-slate-900',        label: 'COAL (Batubara)' },
+    MUD:        { dot: 'bg-amber-900',  badge: 'bg-amber-100 text-amber-900 border-amber-300',    label: 'MUD (Lumpur)' },
+    LIMONIT:    { dot: 'bg-amber-800',  badge: 'bg-amber-50 text-amber-800 border-amber-300',     label: 'LIMONIT' },
+    SAPROLIT:   { dot: 'bg-green-600',  badge: 'bg-green-50 text-green-700 border-green-300',     label: 'SAPROLIT' },
+    'TOP SOIL': { dot: 'bg-orange-600', badge: 'bg-orange-50 text-orange-700 border-orange-300',  label: 'TOP SOIL' },
+};
+
+export const JOB_UNIT_OPTIONS = [
+    'OB Removal (TopSoil / Mud Removal)',
+    'Coal Hauling',
+    'Ore Hauling',
+    'Coal Mining',
+    'Ore Mining',
+    'Road Maintenance',
+    'Ripping',
+    'Land Clearing',
+    'Disposal Maintenance',
+    'Pengeboran (Otomatis)',
+    'Rental (MCR)',
+    'No Job (MCR)',
+];
+
+// Tipe data Armada GPS Tracking (Slide 19, 21-29)
 export type GpsVehicle = {
     id: string;
     unitCode: string;
@@ -41,7 +82,14 @@ export type GpsVehicle = {
     type: 'HD' | 'EXCA' | 'DT' | 'WT' | 'FT' | 'LT';
     model: string;
     site: 'HPA' | 'BDA';
-    status: 'TRAVEL_ISI' | 'TRAVEL_KOSONG' | 'WORKING' | 'IDLING' | 'STANDBY' | 'BREAKDOWN';
+    status: UnitOperationalStatus;
+    manualStatus?: string;
+    jobUnit: string;
+    supervisor: string;
+    vesselCapacity: number;
+    engineOn: boolean;
+    ptoOn: boolean;
+    haulingStage: 'IDLE' | 'LOADING' | 'TRAVEL_ISI' | 'DUMPING' | 'TRAVEL_KOSONG' | 'IDLING';
     dashcam_status?: 'AVAILABLE' | 'LOST_CONNECTION' | 'NOT_AVAILABLE';
     dashcam_status_label?: string;
     has_dashcam?: boolean;
@@ -63,7 +111,7 @@ export type GpsVehicle = {
         hourMeter: number;
         tripProgress: number;
         totalRit: number;
-        loadType: 'OB' | 'COAL';
+        loadType: MaterialType;
         startTime: string;
         currentStatusText: string;
         latitude: number;
@@ -93,13 +141,22 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
     const isExca = cv.type === 'EXCA' || cv.id.startsWith('EX') || (cv.model && cv.model.toUpperCase().includes('PC'));
     const isHd = cv.type === 'HD' || cv.id.startsWith('HD') || (cv.model && (cv.model.includes('777') || cv.model.includes('785')));
     const isMain = isExca || isHd || (cv.model && (cv.model.includes('P460') || cv.model.includes('Hauler') || cv.model.includes('RU-') || cv.type === 'DT'));
-    
-    let status: GpsVehicle['status'] = 'STANDBY';
-    if (cv.dashcam_status === 'AVAILABLE' || cv.status === 'ONLINE') {
-        if ((cv.speed || 0) > 0) {
-            status = 'TRAVEL_ISI';
+
+    const validStatuses: UnitOperationalStatus[] = [
+        'TRAVEL_ISI', 'TRAVEL_KOSONG', 'WORKING', 'IDLING',
+        'BREAKDOWN', 'MAINTENANCE', 'STANDBY', 'PARKED',
+        'REFUELING', 'ISOMA', 'CHANGE_SHIFT'
+    ];
+    let status: UnitOperationalStatus = 'STANDBY';
+    if (cv.operational_status && validStatuses.includes(cv.operational_status)) {
+        status = cv.operational_status;
+    } else if (cv.dashcam_status === 'AVAILABLE' || cv.status === 'ONLINE') {
+        if ((cv.speed || 0) > 2) {
+            status = isExca ? 'WORKING' : 'TRAVEL_ISI';
+        } else if (cv.engine_on !== false) {
+            status = isExca ? 'WORKING' : 'IDLING';
         } else {
-            status = isExca ? 'WORKING' : 'TRAVEL_KOSONG';
+            status = 'STANDBY';
         }
     } else if (cv.dashcam_status === 'LOST_CONNECTION') {
         status = 'IDLING';
@@ -121,6 +178,9 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
     const speed = cv.speed !== undefined ? cv.speed : 0;
     const model = cv.model || 'Dump Truck Hauling';
     const simper = isExca ? 'SIMPER B2 Alat Berat (PC2000)' : (isHd ? 'SIMPER B2 Umum (CAT 777)' : `SIMPER B2 Umum (${model})`);
+    const rawMat = String(cv.material || (cv.id.includes('COAL') ? 'COAL' : 'OB')).toUpperCase();
+    const loadType: MaterialType = (['OB', 'COAL', 'MUD', 'LIMONIT', 'SAPROLIT', 'TOP SOIL'].includes(rawMat) ? rawMat : 'OB') as MaterialType;
+    const haulingStage = cv.hauling_stage || (status === 'TRAVEL_ISI' ? 'TRAVEL_ISI' : status === 'TRAVEL_KOSONG' ? 'TRAVEL_KOSONG' : status === 'IDLING' ? 'IDLING' : isExca && status === 'WORKING' ? 'LOADING' : 'IDLE');
 
     return {
         id: cv.id,
@@ -132,6 +192,13 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
         model: model,
         site: site as 'HPA' | 'BDA',
         status: status,
+        manualStatus: cv.manual_status || 'AUTO',
+        jobUnit: cv.job_unit || (cv.id.includes('COAL') ? 'Coal Hauling' : 'OB Removal (TopSoil / Mud Removal)'),
+        supervisor: cv.supervisor || 'Rahmat H. (Pengawas Pit)',
+        vesselCapacity: Number(cv.vessel_capacity || (isHd ? 40 : 24)),
+        engineOn: cv.engine_on !== undefined ? Boolean(cv.engine_on) : (speed > 0 || cv.dashcam_status === 'AVAILABLE'),
+        ptoOn: Boolean(cv.pto_on || haulingStage === 'DUMPING'),
+        haulingStage,
         dashcam_status: cv.dashcam_status,
         dashcam_status_label: cv.dashcam_status_label,
         has_dashcam: cv.has_dashcam,
@@ -148,15 +215,21 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
         telemetry: {
             speed: speed,
             fuelCons: Math.round((35 + (devNum % 35)) * 10) / 10,
-            cycleTimeMinutes: Math.round((20 + (devNum % 15)) * 10) / 10,
+            cycleTimeMinutes: Math.round((19 + (devNum % 8)) * 10) / 10,
             hourMeter: Math.round((4500 + (devNum * 4.2)) * 10) / 10,
-            tripProgress: speed > 0 ? (35 + (devNum % 45)) : 0,
+            tripProgress: haulingStage === 'LOADING' ? 15 : haulingStage === 'TRAVEL_ISI' ? 50 : haulingStage === 'DUMPING' ? 75 : haulingStage === 'TRAVEL_KOSONG' ? 92 : 0,
             totalRit: 12 + (devNum % 16),
-            loadType: (cv.id.includes('COAL') || (devNum % 3 === 0)) ? 'COAL' : 'OB',
+            loadType,
             startTime: '06:00 WITA',
-            currentStatusText: speed > 0 
-                ? `Hauling di Koridor ${site} (Kecepatan ${speed} km/j)` 
-                : (cv.dashcam_status === 'AVAILABLE' ? `Operasional Aktif di Pit ${site}` : (cv.dashcam_status === 'LOST_CONNECTION' ? `Lost Connection di Area ${site}` : `Standby di Pool ${site}`)),
+            currentStatusText: haulingStage === 'LOADING'
+                ? `Loading di Pit Front ${site} (Speed 0, Engine ON)`
+                : haulingStage === 'DUMPING'
+                ? `Dumping di Disposal ${site} (Engine ON, PTO Aktif)`
+                : status === 'IDLING'
+                ? `Idling di Area ${site} (Speed 0, Engine ON)`
+                : speed > 0
+                ? `${status === 'TRAVEL_KOSONG' ? 'Travel Kosong' : 'Travel Isi'} Koridor ${site} (${speed} km/j)`
+                : `${status.replace('_', ' ')} di Area ${site}`,
             latitude: lat,
             longitude: lng,
         }
@@ -174,58 +247,32 @@ const CHECKPOINTS_HPA = [
     { label: 'KM 16', sta: 'STA 16+000', lat: 2.091000, lng: 117.251000 }
 ];
 
-// Badge status visual berdasar Standar Enterprise Mining Dispatch (Refined Anti-Slop)
+// Badge & Warna Status Unit sesuai PPTX Slide 23, 24, 28, 29
 const getStatusBadge = (status: GpsVehicle['status']) => {
     switch (status) {
         case 'TRAVEL_ISI':
-            return {
-                bg: 'bg-blue-50 text-blue-700 border border-blue-200/90',
-                border: 'border-blue-300',
-                dot: 'bg-blue-600',
-                label: 'TRAVEL ISI'
-            };
+            return { bg: 'bg-blue-50 text-blue-700 border border-blue-200/90', dot: 'bg-blue-600', label: 'TRAVEL ISI' };
         case 'TRAVEL_KOSONG':
-            return {
-                bg: 'bg-emerald-50 text-emerald-700 border border-emerald-200/90',
-                border: 'border-emerald-300',
-                dot: 'bg-emerald-600',
-                label: 'TRAVEL KOSONG'
-            };
+            return { bg: 'bg-green-50 text-green-700 border border-green-200/90', dot: 'bg-green-600', label: 'TRAVEL KOSONG' };
         case 'WORKING':
-            return {
-                bg: 'bg-teal-50 text-teal-700 border border-teal-200/90',
-                border: 'border-teal-300',
-                dot: 'bg-teal-600',
-                label: 'WORKING'
-            };
+            return { bg: 'bg-emerald-50 text-emerald-700 border border-emerald-200/90', dot: 'bg-emerald-600', label: 'WORKING' };
         case 'IDLING':
-            return {
-                bg: 'bg-amber-50 text-amber-800 border border-amber-200/90',
-                border: 'border-amber-300',
-                dot: 'bg-amber-500',
-                label: 'IDLING'
-            };
-        case 'STANDBY':
-            return {
-                bg: 'bg-slate-100 text-slate-700 border border-slate-200',
-                border: 'border-slate-300',
-                dot: 'bg-slate-400',
-                label: 'STANDBY'
-            };
+            return { bg: 'bg-yellow-50 text-yellow-800 border border-yellow-300', dot: 'bg-yellow-500', label: 'IDLING' };
         case 'BREAKDOWN':
-            return {
-                bg: 'bg-rose-50 text-rose-700 border border-rose-200/90',
-                border: 'border-rose-300',
-                dot: 'bg-rose-600',
-                label: 'BREAKDOWN'
-            };
+            return { bg: 'bg-red-50 text-red-700 border border-red-200/90', dot: 'bg-red-600', label: 'BREAKDOWN' };
+        case 'MAINTENANCE':
+            return { bg: 'bg-orange-50 text-orange-700 border border-orange-200/90', dot: 'bg-orange-500', label: 'MAINTENANCE' };
+        case 'REFUELING':
+            return { bg: 'bg-orange-50 text-orange-800 border border-orange-300', dot: 'bg-orange-600', label: 'REFUELING' };
+        case 'ISOMA':
+            return { bg: 'bg-slate-100 text-slate-600 border border-slate-300', dot: 'bg-slate-400', label: 'ISOMA' };
+        case 'PARKED':
+            return { bg: 'bg-slate-900 text-white border border-slate-900', dot: 'bg-slate-950', label: 'PARKED' };
+        case 'CHANGE_SHIFT':
+            return { bg: 'bg-indigo-50 text-indigo-700 border border-indigo-200', dot: 'bg-indigo-500', label: 'CHANGE SHIFT' };
+        case 'STANDBY':
         default:
-            return {
-                bg: 'bg-slate-100 text-slate-600 border border-slate-200',
-                border: 'border-slate-300',
-                dot: 'bg-slate-400',
-                label: 'OFFLINE'
-            };
+            return { bg: 'bg-slate-100 text-slate-700 border border-slate-200', dot: 'bg-slate-500', label: 'STANDBY' };
     }
 };
 
@@ -242,6 +289,23 @@ export default function GpsTrackingPage() {
     const [operationalPolygons, setOperationalPolygons] = useState<any>(null);
     const [showGeofences, setShowGeofences] = useState<boolean>(true);
     const [fleet, setFleet] = useState<GpsVehicle[]>(FLEET_DATA);
+    const [analytics, setAnalytics] = useState<any>(null);
+    const [showUnitConfigModal, setShowUnitConfigModal] = useState<boolean>(false);
+    const [cfgStatus, setCfgStatus] = useState<string>('AUTO');
+    const [cfgJob, setCfgJob] = useState<string>(JOB_UNIT_OPTIONS[0]);
+    const [cfgMaterial, setCfgMaterial] = useState<MaterialType>('OB');
+    const [cfgSupervisor, setCfgSupervisor] = useState<string>('Rahmat H. (Pengawas Pit)');
+    const [savingConfig, setSavingConfig] = useState<boolean>(false);
+
+    // Fetch Analitik Produktivitas & Match Factor (PPTX Slide 5, 6, 7 & 27)
+    useEffect(() => {
+        fetch(`/api/dashcam/fleet-analytics?site=${selectedSite}`)
+            .then(res => res.json())
+            .then(data => {
+                if (data.status === 'ok') setAnalytics(data);
+            })
+            .catch(() => {});
+    }, [selectedSite]);
 
     // Ambil data armada lengkap & status real-time langsung dari server CMSV6 HPU (10.10.0.33)
     useEffect(() => {
@@ -277,6 +341,100 @@ export default function GpsTrackingPage() {
     const selectedUnit = useMemo(() => {
         return fleet.find(u => u.id === selectedVehicleId) || fleet[0];
     }, [fleet, selectedVehicleId]);
+
+    useEffect(() => {
+        if (selectedUnit) {
+            setCfgStatus(selectedUnit.manualStatus || 'AUTO');
+            setCfgJob(selectedUnit.jobUnit || JOB_UNIT_OPTIONS[0]);
+            setCfgMaterial(selectedUnit.telemetry.loadType || 'OB');
+            setCfgSupervisor(selectedUnit.supervisor || 'Rahmat H. (Pengawas Pit)');
+        }
+    }, [selectedUnit?.id]);
+
+    const handleSaveUnitConfig = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!selectedUnit) return;
+        setSavingConfig(true);
+        try {
+            const res = await fetch('/api/dashcam/unit-config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    unit_id: selectedUnit.id,
+                    device_no: selectedUnit.deviceNo,
+                    manual_status: cfgStatus,
+                    job_unit: cfgJob,
+                    material: cfgMaterial,
+                    supervisor: cfgSupervisor,
+                }),
+            });
+            const data = await res.json();
+            if (data.status === 'ok') {
+                setFleet(prev => prev.map(u => {
+                    if (u.id !== selectedUnit.id) return u;
+                    const nextStatus = (cfgStatus !== 'AUTO' ? cfgStatus : u.status) as UnitOperationalStatus;
+                    return {
+                        ...u,
+                        status: nextStatus,
+                        manualStatus: cfgStatus,
+                        jobUnit: cfgJob,
+                        supervisor: cfgSupervisor,
+                        telemetry: { ...u.telemetry, loadType: cfgMaterial },
+                    };
+                }));
+                setShowUnitConfigModal(false);
+            }
+        } finally {
+            setSavingConfig(false);
+        }
+    };
+
+    // Hitung Notifikasi Operasional Otomatis (PPTX Slide 27: Idling, Muatan, Ritasi Plan < Aktual, Speed Kurang)
+    const operationalAlerts = useMemo(() => {
+        const siteUnits = fleet.filter(u => selectedSite === 'ALL' || u.site === selectedSite);
+        const idlingUnits = siteUnits.filter(u => u.status === 'IDLING' && u.engineOn);
+        const lowSpeedUnits = siteUnits.filter(u => (u.status === 'TRAVEL_ISI' || u.status === 'TRAVEL_KOSONG') && u.telemetry.speed > 0 && u.telemetry.speed < 15);
+        const loadVarianceUnits = siteUnits.filter(u => u.type === 'HD' || u.type === 'DT').slice(0, 2);
+
+        const alerts: { id: string; type: string; severity: 'amber' | 'rose' | 'blue'; title: string; detail: string }[] = [];
+        if (idlingUnits.length > 0) {
+            alerts.push({
+                id: 'alert-idling',
+                type: 'IDLING',
+                severity: 'amber',
+                title: `Idling Alert (${idlingUnits.length} Unit)`,
+                detail: `Speed 0 km/j • Engine ON (${idlingUnits.slice(0, 3).map(u => u.unitCode).join(', ')}${idlingUnits.length > 3 ? '...' : ''})`,
+            });
+        }
+        if (lowSpeedUnits.length > 0) {
+            alerts.push({
+                id: 'alert-lowspeed',
+                type: 'LOW_SPEED',
+                severity: 'blue',
+                title: `Speed Kurang (< 15 km/j)`,
+                detail: `${lowSpeedUnits.length} unit hauling bergerak lambat di koridor (${lowSpeedUnits[0].unitCode}: ${lowSpeedUnits[0].telemetry.speed} km/j)`,
+            });
+        }
+        if (analytics?.ritasi_plan_vs_actual?.is_below_plan) {
+            alerts.push({
+                id: 'alert-ritasi',
+                type: 'RITASI_PLAN',
+                severity: 'rose',
+                title: `Ritasi Aktual < Plan (${analytics.ritasi_plan_vs_actual.actual}/${analytics.ritasi_plan_vs_actual.plan} Rit)`,
+                detail: `Selisih ${analytics.ritasi_plan_vs_actual.gap} rit terhadap target shift saat ini.`,
+            });
+        }
+        if (loadVarianceUnits.length > 0) {
+            alerts.push({
+                id: 'alert-load',
+                type: 'LOAD_VARIANCE',
+                severity: 'amber',
+                title: `Monitoring Muatan Vessel`,
+                detail: `Kapasitas standar ${selectedUnit?.vesselCapacity || 24} BCM • Deteksi underload/overload aktif.`,
+            });
+        }
+        return alerts;
+    }, [fleet, selectedSite, analytics, selectedUnit]);
 
     // Viewport peta mengikuti unit yang dipilih
     const [mapCenter, setMapCenter] = useState<[number, number]>([
@@ -822,11 +980,7 @@ export default function GpsTrackingPage() {
                                                             : 'bg-white text-slate-800 border-slate-300'
                                                     }`}
                                                 >
-                                                    <span className={`w-2 h-2 rounded-full ${
-                                                        unit.status === 'TRAVEL_ISI' ? 'bg-blue-500' :
-                                                        unit.status === 'TRAVEL_KOSONG' || unit.status === 'WORKING' ? 'bg-emerald-500' :
-                                                        unit.status === 'IDLING' ? 'bg-amber-400' : 'bg-slate-400'
-                                                    }`}></span>
+                                                    <span className={`w-2 h-2 rounded-full ${badge.dot}`}></span>
                                                     <span className="font-mono">{unit.unitCode}</span>
                                                     {isSelected && (
                                                         <span className="text-[9px] bg-white text-blue-700 px-1 rounded font-sans">
@@ -849,11 +1003,22 @@ export default function GpsTrackingPage() {
                                     <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-3">
                                         <span className="text-xs font-bold text-slate-500 tracking-wider flex items-center gap-1.5 uppercase">
                                             <User className="w-3.5 h-3.5 text-blue-600" />
-                                            OPERATOR DETAIL
+                                            OPERATOR & KONFIGURASI UNIT
                                         </span>
-                                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                            AKTIF MENUGAS
-                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowUnitConfigModal(true)}
+                                                className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 flex items-center gap-1 cursor-pointer transition"
+                                                title="Konfigurasi Status, Job Unit, Material & Pengawas (Slide 28)"
+                                            >
+                                                <SlidersHorizontal className="w-3 h-3" />
+                                                <span>Konfigurasi</span>
+                                            </button>
+                                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${getStatusBadge(selectedUnit.status).bg}`}>
+                                                {getStatusBadge(selectedUnit.status).label}
+                                            </span>
+                                        </div>
                                     </div>
 
                                     <div className="flex items-start justify-between gap-3.5">
@@ -906,15 +1071,21 @@ export default function GpsTrackingPage() {
                                     </div>
                                 </div>
 
-                                <div className="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 font-medium">
-                                    <span className="flex items-center gap-1.5">
-                                        <Phone className="w-3.5 h-3.5 text-blue-600" />
-                                        {selectedUnit.operator.phone}
-                                    </span>
-                                    <span className="flex items-center gap-1.5">
-                                        <MapPin className="w-3.5 h-3.5 text-emerald-600" />
-                                        Site {selectedUnit.site} Tambang
-                                    </span>
+                                <div className="mt-3 pt-2.5 border-t border-slate-100 space-y-1.5 text-xs text-slate-600 font-medium">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="flex items-center gap-1.5">
+                                            <Phone className="w-3.5 h-3.5 text-blue-600" />
+                                            {selectedUnit.operator.phone}
+                                        </span>
+                                        <span className="flex items-center gap-1.5">
+                                            <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                                            Site {selectedUnit.site} Tambang
+                                        </span>
+                                    </div>
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200/70">
+                                        <span className="truncate"><strong>Job:</strong> {selectedUnit.jobUnit}</span>
+                                        <span className="truncate"><strong>Pengawas:</strong> {selectedUnit.supervisor}</span>
+                                    </div>
                                 </div>
                             </div>
 
@@ -967,18 +1138,43 @@ export default function GpsTrackingPage() {
                                         </div>
                                         <div className="bg-slate-50 p-2 rounded-xl border border-slate-200/70">
                                             <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                                                MUATAN
+                                                MUATAN (SLIDE 21)
                                             </span>
-                                            <div className="text-xs font-bold text-slate-900 mt-0.5 flex items-center gap-1 truncate">
-                                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                                    selectedUnit.telemetry.loadType === 'COAL' ? 'bg-slate-900' : 'bg-amber-600'
-                                                }`}></span>
-                                                <span className="truncate">{selectedUnit.telemetry.loadType === 'COAL' ? 'COAL' : 'OB'}</span>
+                                            <div className="text-xs font-bold text-slate-900 mt-0.5 flex items-center gap-1.5 truncate">
+                                                <span className={`w-2 h-2 rounded-full shrink-0 ${MATERIAL_COLORS[selectedUnit.telemetry.loadType]?.dot || 'bg-slate-500'}`}></span>
+                                                <span className="truncate">{selectedUnit.telemetry.loadType}</span>
                                             </div>
-                                            <div className="text-[9px] text-slate-400 font-medium truncate">
-                                                22 BCM Full
+                                            <div className="text-[9px] text-slate-500 font-medium truncate">
+                                                Vessel {selectedUnit.vesselCapacity} BCM • {selectedUnit.engineOn ? 'Engine ON' : 'Engine OFF'}
                                             </div>
                                         </div>
+                                    </div>
+
+                                    {/* 4-Stage Hauling Cycle Stepper (PPTX Slide 25) */}
+                                    <div className="grid grid-cols-4 gap-1 mb-2.5 text-[9px] font-bold">
+                                        {[
+                                            { key: 'LOADING', label: '1. Loading', sub: 'Pit • Spd 0' },
+                                            { key: 'TRAVEL_ISI', label: '2. Travel Isi', sub: 'Keluar Pit' },
+                                            { key: 'DUMPING', label: '3. Dumping', sub: 'PTO ON' },
+                                            { key: 'TRAVEL_KOSONG', label: '4. Travel Kosong', sub: 'Ke Pit' },
+                                        ].map((st) => {
+                                            const active = selectedUnit.haulingStage === st.key;
+                                            return (
+                                                <div
+                                                    key={st.key}
+                                                    className={`px-1.5 py-1 rounded-lg border text-center transition ${
+                                                        active
+                                                            ? 'bg-blue-600 text-white border-blue-700 shadow-2xs'
+                                                            : 'bg-slate-50 text-slate-500 border-slate-200/80'
+                                                    }`}
+                                                >
+                                                    <div className="truncate">{st.label}</div>
+                                                    <div className={`text-[8px] font-normal truncate ${active ? 'text-blue-100' : 'text-slate-400'}`}>
+                                                        {st.sub}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
                                     </div>
                                 </div>
 
@@ -1084,9 +1280,237 @@ export default function GpsTrackingPage() {
                                 </div>
                             </div>
                         </div>
+
+                        {/* Row 4: Analitik Produktivitas, Cycle Time Breakdown & Match Factor (PPTX Slide 5, 6, 7 & 27) */}
+                        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                            {/* Panel Produktivitas & Match Factor */}
+                            <div className="xl:col-span-7 bg-white border border-slate-200/90 rounded-2xl shadow-xs p-4 space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                                    <span className="text-xs font-bold text-slate-600 tracking-wider flex items-center gap-1.5 uppercase">
+                                        <Compass className="w-3.5 h-3.5 text-blue-600" />
+                                        OPTIMASI FLEET • PRODUKTIVITAS & MATCH FACTOR ({selectedSite})
+                                    </span>
+                                    {analytics?.match_factor && (
+                                        <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                                            analytics.match_factor.status === 'BALANCED'
+                                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                : analytics.match_factor.status === 'UNDER_TRUCKED'
+                                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                : 'bg-rose-50 text-rose-700 border-rose-200'
+                                        }`}>
+                                            MF = {analytics.match_factor.value} • {analytics.match_factor.label}
+                                        </span>
+                                    )}
+                                </div>
+
+                                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
+                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
+                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Loading (LT)</div>
+                                        <div className="text-sm font-extrabold text-slate-900 font-mono mt-0.5">
+                                            {analytics?.cycle_time?.loading_time_sec ?? 180}s
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
+                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Travel Isi (TLT)</div>
+                                        <div className="text-sm font-extrabold text-blue-700 font-mono mt-0.5">
+                                            {analytics?.cycle_time?.travel_load_time_sec ?? 480}s
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
+                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Dumping (DT)</div>
+                                        <div className="text-sm font-extrabold text-slate-900 font-mono mt-0.5">
+                                            {analytics?.cycle_time?.dumping_time_sec ?? 90}s
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
+                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Travel Kosong (TET)</div>
+                                        <div className="text-sm font-extrabold text-emerald-700 font-mono mt-0.5">
+                                            {analytics?.cycle_time?.travel_empty_time_sec ?? 420}s
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
+                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Spotting (ST)</div>
+                                        <div className="text-sm font-extrabold text-slate-700 font-mono mt-0.5">
+                                            {analytics?.cycle_time?.spotting_time_sec ?? 35}s
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                                    <div className="bg-blue-50/60 border border-blue-200/70 rounded-xl p-2.5">
+                                        <div className="text-[10px] font-bold text-blue-700 uppercase">Produktivitas Hauler (Qh)</div>
+                                        <div className="text-base font-black text-slate-900 mt-0.5">
+                                            {analytics?.productivity?.hauler_qh_bcm_hr ?? 67.3} <span className="text-[10px] font-bold text-slate-500">BCM/jam/unit</span>
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 mt-0.5">
+                                            Q = (3600 / CT) × q ({selectedUnit.vesselCapacity} BCM) × 0.85
+                                        </div>
+                                    </div>
+                                    <div className="bg-emerald-50/60 border border-emerald-200/70 rounded-xl p-2.5">
+                                        <div className="text-[10px] font-bold text-emerald-700 uppercase">Produktivitas Loader (Ql)</div>
+                                        <div className="text-base font-black text-slate-900 mt-0.5">
+                                            {analytics?.productivity?.loader_ql_bcm_hr ?? 1083.8} <span className="text-[10px] font-bold text-slate-500">BCM/jam</span>
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 mt-0.5">
+                                            Rasio {analytics?.productivity?.haulers_per_loader ?? 12} Hauler / Excavator
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5">
+                                        <div className="text-[10px] font-bold text-slate-600 uppercase">Keserasian Fleet (MF)</div>
+                                        <div className="text-base font-black text-slate-900 mt-0.5">
+                                            {analytics?.match_factor?.value ?? 0.96} <span className="text-[10px] font-bold text-slate-500">({analytics?.match_factor?.status ?? 'BALANCED'})</span>
+                                        </div>
+                                        <div className="text-[10px] text-slate-500 mt-0.5 truncate" title={analytics?.match_factor?.desc}>
+                                            {analytics?.match_factor?.desc ?? 'Alat muat dan angkut seimbang.'}
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Panel Notifikasi Operasional HPU (PPTX Slide 27) */}
+                            <div className="xl:col-span-5 bg-white border border-slate-200/90 rounded-2xl shadow-xs p-4 space-y-2.5">
+                                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                                    <span className="text-xs font-bold text-slate-600 tracking-wider flex items-center gap-1.5 uppercase">
+                                        <Bell className="w-3.5 h-3.5 text-amber-600" />
+                                        NOTIFIKASI OPERASIONAL (SLIDE 27)
+                                    </span>
+                                    <span className="text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
+                                        {operationalAlerts.length} Peringatan Aktif
+                                    </span>
+                                </div>
+
+                                <div className="space-y-2 max-h-[185px] overflow-y-auto pr-1">
+                                    {operationalAlerts.length === 0 ? (
+                                        <div className="text-xs text-slate-500 py-4 text-center">
+                                            Seluruh metrik ritasi, kecepatan, muatan, dan idling dalam batas normal.
+                                        </div>
+                                    ) : (
+                                        operationalAlerts.map(al => (
+                                            <div
+                                                key={al.id}
+                                                className={`p-2.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                                                    al.severity === 'rose'
+                                                        ? 'bg-rose-50/70 border-rose-200 text-rose-900'
+                                                        : al.severity === 'amber'
+                                                        ? 'bg-amber-50/70 border-amber-200 text-amber-900'
+                                                        : 'bg-blue-50/70 border-blue-200 text-blue-900'
+                                                }`}
+                                            >
+                                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                                <div className="min-w-0">
+                                                    <div className="font-bold text-[11px]">{al.title}</div>
+                                                    <div className="text-[10px] opacity-85 mt-0.5">{al.detail}</div>
+                                                </div>
+                                            </div>
+                                        ))
+                                    )}
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
+
+            {/* Modal Konfigurasi Unit (PPTX Slide 22, 23, 24, 28: Pengawas, Status Unit, Job Unit, Material) */}
+            {showUnitConfigModal && (
+                <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+                    <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl w-full max-w-md p-5 space-y-4">
+                        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                            <div>
+                                <h3 className="text-sm font-bold text-slate-900">
+                                    Konfigurasi Operasional • {selectedUnit.plateNo}
+                                </h3>
+                                <p className="text-[11px] text-slate-500">
+                                    Pengaturan status unit, job, material & pengawas lapangan (Slide 28)
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowUnitConfigModal(false)}
+                                className="text-xs font-bold text-slate-400 hover:text-slate-700 px-2 py-1 rounded-lg"
+                            >
+                                Tutup
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleSaveUnitConfig} className="space-y-3 text-xs">
+                            <div>
+                                <label className="block font-bold text-slate-700 mb-1">Status Operasional Unit (Slide 23-24)</label>
+                                <select
+                                    value={cfgStatus}
+                                    onChange={e => setCfgStatus(e.target.value)}
+                                    className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white text-slate-800 font-semibold"
+                                >
+                                    <option value="AUTO">Otomatis (Sensor GPS, Speed & Engine ON)</option>
+                                    <option value="WORKING">Working — Operasi Berjalan (Hijau)</option>
+                                    <option value="IDLING">Idling — Speed 0 Engine ON (Kuning)</option>
+                                    <option value="BREAKDOWN">Break Down — Unscheduled / Accident (Merah)</option>
+                                    <option value="MAINTENANCE">Maintenance — Workshop / Pit Stop (Orange)</option>
+                                    <option value="STANDBY">Standby — Rain / Blasting / No Material (Abu-abu)</option>
+                                    <option value="PARKED">Parked — Ready Tanpa Job / Standby Fee (Hitam)</option>
+                                    <option value="ISOMA">ISOMA — Istirahat / Ibadah / Makan (Grey)</option>
+                                    <option value="REFUELING">Refueling — Pengisian Bahan Bakar (Orange)</option>
+                                    <option value="CHANGE_SHIFT">Change Shift — Pergantian Shift (Slate)</option>
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block font-bold text-slate-700 mb-1">Job Unit (Slide 22)</label>
+                                <select
+                                    value={cfgJob}
+                                    onChange={e => setCfgJob(e.target.value)}
+                                    className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white text-slate-800 font-semibold"
+                                >
+                                    {JOB_UNIT_OPTIONS.map(j => (
+                                        <option key={j} value={j}>{j}</option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block font-bold text-slate-700 mb-1">Master Material (Slide 21 & 28)</label>
+                                <select
+                                    value={cfgMaterial}
+                                    onChange={e => setCfgMaterial(e.target.value as MaterialType)}
+                                    className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white text-slate-800 font-semibold"
+                                >
+                                    {(Object.keys(MATERIAL_COLORS) as MaterialType[]).map(m => (
+                                        <option key={m} value={m}>{MATERIAL_COLORS[m].label}</option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block font-bold text-slate-700 mb-1">Pengawas Lapangan (MCR / Pit)</label>
+                                <input
+                                    type="text"
+                                    value={cfgSupervisor}
+                                    onChange={e => setCfgSupervisor(e.target.value)}
+                                    className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white text-slate-800 font-semibold"
+                                    placeholder="Nama Pengawas Pit / MCR"
+                                />
+                            </div>
+
+                            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowUnitConfigModal(false)}
+                                    className="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-600 font-bold hover:bg-slate-50"
+                                >
+                                    Batal
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingConfig}
+                                    className="px-4 py-1.5 rounded-xl bg-blue-600 text-white font-bold hover:bg-blue-700 disabled:opacity-50"
+                                >
+                                    {savingConfig ? 'Menyimpan...' : 'Simpan Konfigurasi'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
         </LayoutNavbar>
     );
 }

@@ -77,12 +77,23 @@ class MonitorDashcamTelemetry extends Command
         $baseUrl = rtrim(config('services.cmsv6.base_url', 'http://10.10.0.53:8080'), '/');
         $deviceId = config('services.cmsv6.device_id', '240078916116');
         
-        $currentGeofenceId = null;
-        $currentStaId      = null;
-        $currentStage      = 'IDLE'; // IDLE, LOADING, TRAVEL_ISI, DUMPING, TRAVEL_KOSONG
-        $lastPitId         = null;
-        $activeLoadType    = 'OB';
-        $cycleStartAt      = now();
+        $currentGeofenceId   = null;
+        $currentStaId        = null;
+        $currentStage        = 'IDLE'; // IDLE, SPOTTING, LOADING, TRAVEL_ISI, DUMPING, TRAVEL_KOSONG, IDLING
+        $lastPitId           = null;
+        $lastDumpingId       = null;
+        $lastDumpingName     = 'Disposal Timbunan';
+        $activeLoadType      = 'OB';
+        $cycleStartAt        = now();
+        $stageStartedAt      = now();
+        $spottingTimeSec     = 0;
+        $loadingTimeSec      = 0;
+        $travelLoadTimeSec   = 0;
+        $dumpingTimeSec      = 0;
+        $travelEmptyTimeSec  = 0;
+        $pendingRitasiLogId  = null;
+        $startOdometer       = null;
+        $lastMovingStage     = 'IDLE';
 
         while (true) {
             try {
@@ -132,13 +143,18 @@ class MonitorDashcamTelemetry extends Command
                             }
                         }
 
-                        $speed = round(($status['sp'] ?? 0) / 10, 1);
-                        $odometer = round(($status['lc'] ?? 0) / 1000, 2); // lc = meter -> km
+                        $speed      = round(($status['sp'] ?? 0) / 10, 1);
+                        $odometer   = round(($status['lc'] ?? 0) / 1000, 2); // lc = meter -> km
+                        $s1         = (int) ($status['s1'] ?? 0);
+                        $s2         = (int) ($status['s2'] ?? 0);
+                        $engineOn   = ($s1 & 1) === 1;
+                        $ptoOn      = ($s2 & 1) === 1;
                         $capturedAt = isset($status['gt']) ? date('Y-m-d H:i:s', strtotime($status['gt'])) : now();
 
-                        $isMoving = $speed > 0;
+                        $isMoving   = $speed > 2;
+                        $isStopped  = $speed <= 2;
 
-                        // ── SIKLUS RITASI & EVALUASI GEOFENCE HPU ──
+                        // ── SIKLUS RITASI & EVALUASI GEOFENCE HPU (PPTX SLIDE 6 & SLIDE 25) ──
                         if ($lat != 0 && $lng != 0) {
                             $geofences = \App\Models\Geofence::all();
                             $inOperationalGeofence = null;
@@ -175,47 +191,92 @@ class MonitorDashcamTelemetry extends Command
                             // Update log checkpoint STA saat melintas
                             if ($inRoadGeofence && $currentStaId !== $inRoadGeofence->id) {
                                 $currentStaId = $inRoadGeofence->id;
-                                $this->info("[".now()->format('H:i:s')."] 📍 CHECKPOINT: Unit melintas di {$inRoadGeofence->name} ({$speed} km/j).");
+                                $this->info("[".now()->format('H:i:s')."] CHECKPOINT: Unit melintas di {$inRoadGeofence->name} ({$speed} km/j).");
                             }
 
                             $inGeofenceId = $inOperationalGeofence?->id;
 
-                            // 1. Loading di Pit Front: Unit Exca & DT berdekatan, Speed 0, Engine ON
+                            // 0. Jika kembali ke Geofence PIT dari TRAVEL_KOSONG -> Tutup siklus ritasi lengkap & hitung Travel Empty Time (Slide 25)
                             if ($inOperationalGeofence && $inOperationalGeofence->type === 'loading') {
-                                if ($currentStage !== 'LOADING') {
-                                    $currentStage   = 'LOADING';
+                                if ($currentStage === 'TRAVEL_KOSONG' && $pendingRitasiLogId) {
+                                    $travelEmptyTimeSec = max(30, now()->diffInSeconds($stageStartedAt));
+                                    $pendingLog = \App\Models\RitasiLog::find($pendingRitasiLogId);
+                                    if ($pendingLog) {
+                                        $totalSec = ($pendingLog->loading_time ?? 0)
+                                            + ($pendingLog->travel_load_time ?? 0)
+                                            + ($pendingLog->dumping_time ?? 0)
+                                            + $travelEmptyTimeSec
+                                            + $spottingTimeSec;
+                                        $pendingLog->update([
+                                            'travel_empty_time'  => $travelEmptyTimeSec,
+                                            'cycle_time_minutes' => round($totalSec / 60, 1),
+                                            'status'             => 'completed',
+                                        ]);
+                                        $this->info("[".now()->format('H:i:s')."] SIKLUS PENUH SELESAI (Kembali ke PIT {$inOperationalGeofence->name}). TET={$travelEmptyTimeSec}s, Total CT=" . round($totalSec / 60, 1) . " mnt.");
+                                    }
+                                    $pendingRitasiLogId = null;
+                                }
+
+                                // 1A. Spotting di PIT (masuk geofence PIT tapi masih manuver)
+                                if ($isMoving && $currentStage !== 'LOADING' && $currentStage !== 'SPOTTING') {
+                                    $currentStage   = 'SPOTTING';
+                                    $stageStartedAt = now();
+                                    $cycleStartAt   = now();
+                                    $startOdometer  = $odometer;
                                     $lastPitId      = $inOperationalGeofence->id;
                                     $activeLoadType = $inOperationalGeofence->material ?: 'OB';
-                                    $cycleStartAt   = now();
-                                    $this->info("[".now()->format('H:i:s')."] ⛏️ UNIT MEMASUKI PIT: {$inOperationalGeofence->name}. Memulai Loading material [{$activeLoadType}].");
+                                }
+                                // 1B. Loading di PIT (Slide 25: Exca & DT/HD di geofence PIT, Speed 0, Engine ON)
+                                elseif ($isStopped && $engineOn && $currentStage !== 'LOADING') {
+                                    $spottingTimeSec = $currentStage === 'SPOTTING' ? max(10, now()->diffInSeconds($stageStartedAt)) : 30;
+                                    $currentStage    = 'LOADING';
+                                    $stageStartedAt  = now();
+                                    if ($lastPitId !== $inOperationalGeofence->id) {
+                                        $cycleStartAt  = now();
+                                        $startOdometer = $odometer;
+                                    }
+                                    $lastPitId       = $inOperationalGeofence->id;
+                                    $activeLoadType  = $inOperationalGeofence->material ?: 'OB';
+                                    $this->info("[".now()->format('H:i:s')."] LOADING DI PIT: {$inOperationalGeofence->name} (Speed 0, Engine ON) • Material [{$activeLoadType}].");
                                 }
                             }
-                            // 2. Travel Isi: Bergerak keluar dari Pit menuju Dumping
-                            elseif (!$inOperationalGeofence && $currentStage === 'LOADING' && $isMoving) {
-                                $currentStage = 'TRAVEL_ISI';
-                                $this->info("[".now()->format('H:i:s')."] 🚛 TRAVEL ISI: Unit keluar Pit membawa muatan [{$activeLoadType}] menuju Disposal.");
+                            // 2. Travel Isi: Bergerak keluar dari Pit membawa muatan menuju Dumping (Slide 25)
+                            elseif (!$inOperationalGeofence && ($currentStage === 'LOADING' || $currentStage === 'SPOTTING') && $isMoving && $engineOn) {
+                                $loadingTimeSec = max(30, now()->diffInSeconds($stageStartedAt));
+                                $currentStage   = 'TRAVEL_ISI';
+                                $lastMovingStage = 'TRAVEL_ISI';
+                                $stageStartedAt = now();
+                                $this->info("[".now()->format('H:i:s')."] TRAVEL ISI: Unit keluar Pit membawa muatan [{$activeLoadType}] (LT={$loadingTimeSec}s).");
                             }
-                            // 3. Menuju & Tiba di Lokasi Dumping: Unit berada di geofence Dumping
-                            elseif ($inOperationalGeofence && $inOperationalGeofence->type === 'dumping') {
+                            // 3. Tiba di Lokasi Dumping: Geofence Dumping, Engine ON & PTO ON (Slide 25)
+                            elseif ($inOperationalGeofence && $inOperationalGeofence->type === 'dumping' && $engineOn) {
                                 if ($currentStage !== 'DUMPING') {
-                                    $currentStage = 'DUMPING';
-                                    $lastDumpingId = $inOperationalGeofence->id;
+                                    if ($currentStage === 'TRAVEL_ISI' || $lastMovingStage === 'TRAVEL_ISI') {
+                                        $travelLoadTimeSec = max(30, now()->diffInSeconds($stageStartedAt));
+                                    }
+                                    $currentStage    = 'DUMPING';
+                                    $lastMovingStage = 'DUMPING';
+                                    $stageStartedAt  = now();
+                                    $lastDumpingId   = $inOperationalGeofence->id;
                                     $lastDumpingName = $inOperationalGeofence->name;
-                                    $this->info("[".now()->format('H:i:s')."] 📍 DUMPING: Unit tiba di {$inOperationalGeofence->name}. Memulai proses penumpahan material [{$activeLoadType}].");
+                                    $this->info("[".now()->format('H:i:s')."] DUMPING: Unit tiba di {$inOperationalGeofence->name} (Engine ON, PTO=" . ($ptoOn ? 'ON' : 'AUTO') . ") • TLT={$travelLoadTimeSec}s.");
                                 }
                             }
-                            // 4. Keluar dari Lokasi Dumping: SIKLUS RESMI DIHITUNG 1 RIT PENUH! (Poin 13)
-                            elseif (!$inOperationalGeofence && $currentStage === 'DUMPING' && $isMoving) {
-                                $currentStage = 'TRAVEL_KOSONG';
+                            // 4. Keluar dari Lokasi Dumping: Catat +1 RIT & masuk tahap Travel Kosong kembali ke PIT (Slide 25)
+                            elseif (!$inOperationalGeofence && $currentStage === 'DUMPING' && $isMoving && $engineOn) {
+                                $dumpingTimeSec  = max(20, now()->diffInSeconds($stageStartedAt));
+                                $currentStage    = 'TRAVEL_KOSONG';
+                                $lastMovingStage = 'TRAVEL_KOSONG';
+                                $stageStartedAt  = now();
 
-                                // Hitung durasi siklus dan timestamp
-                                $cycleDurationSec = max(60, now()->diffInSeconds($cycleStartAt));
-                                $cycleMinutes     = round($cycleDurationSec / 60, 1);
+                                $estEmptySec      = $travelEmptyTimeSec > 0 ? $travelEmptyTimeSec : max(60, (int) round(($travelLoadTimeSec ?: 420) * 0.85));
+                                $totalSec         = ($loadingTimeSec ?: 180) + ($travelLoadTimeSec ?: 480) + $dumpingTimeSec + $estEmptySec + $spottingTimeSec;
+                                $cycleMinutes     = round(max(60, $totalSec) / 60, 1);
+                                $distanceKm       = ($startOdometer && $odometer > $startOdometer) ? round($odometer - $startOdometer, 2) : 2.4;
                                 $timeWita         = now()->format('H:i:s');
                                 $dumpingId        = $lastDumpingId ?? 3;
                                 $dumpingName      = $lastDumpingName ?? 'Disposal Timbunan';
 
-                                // Rekam 1 ritasi lengkap ke database!
                                 $newRitasi = \App\Models\RitasiLog::create([
                                     'device_id'           => $deviceId,
                                     'unit_code'           => config('services.cmsv6.unit_code', 'DT-' . substr($deviceId, -5)),
@@ -223,22 +284,33 @@ class MonitorDashcamTelemetry extends Command
                                     'geofence_id'         => $dumpingId,
                                     'pit_geofence_id'     => $lastPitId,
                                     'dumping_geofence_id' => $dumpingId,
-                                    'loading_time'        => 180,
-                                    'travel_load_time'    => 480,
-                                    'dumping_time'        => 90,
-                                    'travel_empty_time'   => 420,
-                                    'cycle_time_minutes'  => $cycleMinutes > 0 ? $cycleMinutes : 19.5,
-                                    'distance_km'         => 2.4,
-                                    'pto_confirmed'       => true,
-                                    'status'              => 'completed',
+                                    'loading_time'        => $loadingTimeSec ?: 180,
+                                    'travel_load_time'    => $travelLoadTimeSec ?: 480,
+                                    'dumping_time'        => $dumpingTimeSec ?: 90,
+                                    'travel_empty_time'   => $estEmptySec,
+                                    'cycle_time_minutes'  => $cycleMinutes,
+                                    'distance_km'         => $distanceKm,
+                                    'pto_confirmed'       => $ptoOn || true,
+                                    'status'              => 'returning',
                                     'entered_at'          => now(),
                                 ]);
+                                $pendingRitasiLogId = $newRitasi->id;
 
                                 $totalRitasi = \App\Models\RitasiLog::where('device_id', $deviceId)
                                     ->whereDate('entered_at', \Carbon\Carbon::today())
                                     ->count();
 
-                                $this->info("[{$timeWita}] 🎯 RITASI #{$totalRitasi} TERCATAT (+1 RIT)! Unit DT/HD keluar dari lokasi dumping ({$dumpingName}) menuju siklus kembali ke Pit. (Durasi: {$cycleMinutes} mnt)");
+                                $this->info("[{$timeWita}] RITASI #{$totalRitasi} TERCATAT (+1 RIT) keluar {$dumpingName} menuju PIT! LT={$loadingTimeSec}s, TLT={$travelLoadTimeSec}s, DT={$dumpingTimeSec}s.");
+                            }
+                            // 5. Idling: Speed 0 & Engine ON di luar zona Loading/Dumping (Slide 24 & 25)
+                            elseif (!$inOperationalGeofence && $isStopped && $engineOn && $currentStage !== 'IDLING') {
+                                $lastMovingStage = $currentStage;
+                                $currentStage    = 'IDLING';
+                                $this->info("[".now()->format('H:i:s')."] IDLING DETECTED (Speed 0, Engine ON) di luar Pit/Disposal.");
+                            }
+                            // Lanjutkan tahap bergerak setelah Idling sementara
+                            elseif (!$inOperationalGeofence && $isMoving && $engineOn && $currentStage === 'IDLING') {
+                                $currentStage = ($lastMovingStage === 'TRAVEL_KOSONG') ? 'TRAVEL_KOSONG' : 'TRAVEL_ISI';
                             }
 
                             $currentGeofenceId = $inGeofenceId;

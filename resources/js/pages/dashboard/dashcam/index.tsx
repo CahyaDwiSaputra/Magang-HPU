@@ -373,6 +373,8 @@ export default function Page() {
         fuel: number;       // dalam Liter (raw dari field `ft`)
         satellites: number; // jumlah satelit terkunci (field `gd`)
         online: boolean;
+        engineOn: boolean;
+        ptoOn: boolean;
         lastUpdate: string;
         inGeofence: boolean;
         gpsLocked: boolean;
@@ -385,6 +387,8 @@ export default function Page() {
         fuel: 0,
         satellites: 0,
         online: false,
+        engineOn: false,
+        ptoOn: false,
         lastUpdate: '-',
         inGeofence: false,
         gpsLocked: false,
@@ -493,7 +497,7 @@ export default function Page() {
         geofence_type?: string;
     };
 
-    type HaulingStage = 'LOADING' | 'TRAVEL_ISI' | 'DUMPING' | 'TRAVEL_KOSONG' | 'IDLE';
+    type HaulingStage = 'LOADING' | 'TRAVEL_ISI' | 'DUMPING' | 'TRAVEL_KOSONG' | 'IDLING' | 'IDLE';
     type MaterialType = 'OB' | 'COAL' | 'MUD' | 'TOP SOIL' | 'LIMONIT' | 'SAPROLIT';
 
     const [geofences, setGeofences] = useState<GeofenceItem[]>([]);
@@ -577,6 +581,17 @@ export default function Page() {
     const [cycleStartTime, setCycleStartTime] = useState<string>('10:14 WITA');
     const [alarmScope, setAlarmScope] = useState<'vehicle' | 'fleet'>('vehicle');
     const [haulingStage, setHaulingStage] = useState<HaulingStage>('LOADING');
+    const haulingStageRef = useRef<HaulingStage>('LOADING');
+    const lastPitGeofenceIdRef = useRef<number | null>(null);
+    const lastDumpingGeofenceRef = useRef<{ id: number; name: string } | null>(null);
+    const stageStartAtRef = useRef<number>(Date.now());
+    const stageDurationsRef = useRef<{ st: number; lt: number; tlt: number; dt: number; tet: number }>({
+        st: 30,
+        lt: 180,
+        tlt: 480,
+        dt: 90,
+        tet: 420,
+    });
     const [selectedMaterial, setSelectedMaterial] = useState<MaterialType>('OB');
     // Poin 14: State Toggle Material Muatan Khusus Excavator (Coal vs OB)
     const [excaMaterial, setExcaMaterial] = useState<MaterialType>('OB');
@@ -1142,8 +1157,14 @@ export default function Page() {
         pitGeofenceId?: number;
         dumpingName?: string;
         loadType?: string;
+        loadingTime?: number;
+        travelLoadTime?: number;
+        dumpingTime?: number;
+        travelEmptyTime?: number;
+        spottingTime?: number;
         cycleTimeMinutes?: number;
         distanceKm?: number;
+        status?: 'returning' | 'completed';
         }) => {
         try {
             const res = await fetch('/api/dashcam/ritasi/record', {
@@ -1153,20 +1174,27 @@ export default function Page() {
                     'Accept': 'application/json',
                 },
                 body: JSON.stringify({
-                    unit_code: 'HD-78501',
+                    device_id: activeDeviceId,
+                    unit_code: currentVehicle?.plateNo || currentVehicle?.id || 'HD-78501',
                     load_type: params?.loadType || selectedMaterial,
                     dumping_geofence_id: params?.dumpingGeofenceId || 3,
                     pit_geofence_id: params?.pitGeofenceId || 2,
-                    cycle_time_minutes: params?.cycleTimeMinutes || 21.5,
+                    loading_time: params?.loadingTime ?? stageDurationsRef.current.lt,
+                    travel_load_time: params?.travelLoadTime ?? stageDurationsRef.current.tlt,
+                    dumping_time: params?.dumpingTime ?? stageDurationsRef.current.dt,
+                    travel_empty_time: params?.travelEmptyTime ?? stageDurationsRef.current.tet,
+                    spotting_time: params?.spottingTime ?? stageDurationsRef.current.st,
+                    cycle_time_minutes: params?.cycleTimeMinutes,
                     distance_km: params?.distanceKm || 2.4,
                     pto_confirmed: true,
-}),
+                    status: params?.status || 'returning',
+                }),
             });
             const data = await res.json();
             if (data.status === 'ok') {
                 setRitasiToday(data.count ?? 0);
                 void fetchRitasiToday();
-                setGeofenceNotice(`🎉 RITASI TERCATAT (+1 RIT)! Siklus [${params?.loadType || selectedMaterial}] dari Pit Front A ke ${params?.dumpingName || 'Disposal Timur'} selesai pada jam ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WITA. Total hari ini: ${data.count} RIT.`);
+                setGeofenceNotice(`RITASI TERCATAT (+1 RIT)! Unit ${currentVehicle?.plateNo || ''} [${params?.loadType || selectedMaterial}] keluar ${params?.dumpingName || 'Disposal'} menuju PIT. Total hari ini: ${data.count} RIT.`);
                 setTimeout(() => setGeofenceNotice(null), 8000);
             }
         } catch (e) {
@@ -1709,36 +1737,82 @@ export default function Page() {
                         }
                     }
 
+                    const rawSpeed = Math.round((s.sp || 0) / 10);
+                    const speed = rawSpeed <= 1 ? 0 : rawSpeed;
+                    const s1Val = Number(s.s1 || 0);
+                    const s2Val = Number(s.s2 || 0);
+                    const engineOn = (s1Val & 1) === 1 || speed > 0;
+                    const ptoOn = (s2Val & 1) === 1;
+                    const nowMs = Date.now();
+                    const prevStage = haulingStageRef.current;
+
                     if (currentFoundGeofence) {
                         setActiveGeofence(currentFoundGeofence);
-                        // Poin 13: Masuk ke Pit Loading (Dekat Exca)
+                        // Slide 25: Masuk ke Pit Loading (Speed 0, Engine ON, di Geofence PIT)
                         if (currentFoundGeofence.type === 'loading') {
-                            setHaulingStage('LOADING');
-                        } 
-                        // Poin 13: Masuk ke Disposal (Menuju Dumping)
-                        else if (currentFoundGeofence.type === 'dumping') {
-                            setHaulingStage('DUMPING');
+                            if (prevStage === 'TRAVEL_KOSONG') {
+                                const tetSec = Math.max(30, Math.round((nowMs - stageStartAtRef.current) / 1000));
+                                stageDurationsRef.current.tet = tetSec;
+                                void fetch('/api/dashcam/ritasi/complete-return', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                                    body: JSON.stringify({
+                                        device_id: activeDeviceId,
+                                        travel_empty_time: tetSec,
+                                        spotting_time: stageDurationsRef.current.st,
+                                    }),
+                                }).catch(() => {});
+                            }
+                            if (speed <= 2 && engineOn && prevStage !== 'LOADING') {
+                                haulingStageRef.current = 'LOADING';
+                                setHaulingStage('LOADING');
+                                stageStartAtRef.current = nowMs;
+                                lastPitGeofenceIdRef.current = currentFoundGeofence.id;
+                            }
+                        }
+                        // Slide 25: Masuk ke Disposal (Engine ON & PTO ON di Geofence Dumping)
+                        else if (currentFoundGeofence.type === 'dumping' && engineOn) {
+                            if (prevStage !== 'DUMPING') {
+                                if (prevStage === 'TRAVEL_ISI') {
+                                    stageDurationsRef.current.tlt = Math.max(30, Math.round((nowMs - stageStartAtRef.current) / 1000));
+                                }
+                                haulingStageRef.current = 'DUMPING';
+                                setHaulingStage('DUMPING');
+                                stageStartAtRef.current = nowMs;
+                                lastDumpingGeofenceRef.current = { id: currentFoundGeofence.id, name: currentFoundGeofence.name };
+                            }
                         }
                         setLastGeofenceId(currentFoundGeofence.id);
                     } else {
-                        // Poin 13: Keluar dari zona geofence
-                        if (haulingStage === 'LOADING') {
-                            // Keluar dari pit membawa muatan menuju dumping
+                        // Slide 25: Keluar dari zona geofence
+                        if (prevStage === 'LOADING' && speed > 2 && engineOn) {
+                            stageDurationsRef.current.lt = Math.max(30, Math.round((nowMs - stageStartAtRef.current) / 1000));
+                            haulingStageRef.current = 'TRAVEL_ISI';
                             setHaulingStage('TRAVEL_ISI');
-                        } else if (haulingStage === 'DUMPING') {
-                            // KELUAR DARI LOKASI DUMPING = HITUNG 1 RIT LENGKAP! (Poin 13)
+                            stageStartAtRef.current = nowMs;
+                        } else if (prevStage === 'DUMPING' && speed > 2 && engineOn) {
+                            stageDurationsRef.current.dt = Math.max(20, Math.round((nowMs - stageStartAtRef.current) / 1000));
+                            haulingStageRef.current = 'TRAVEL_KOSONG';
                             setHaulingStage('TRAVEL_KOSONG');
+                            stageStartAtRef.current = nowMs;
+                            const dumpInfo = lastDumpingGeofenceRef.current;
                             void recordRitasi({
-                                dumpingGeofenceId: lastGeofenceId || 3,
-                                dumpingName: 'Disposal Timbunan',
+                                dumpingGeofenceId: dumpInfo?.id || lastGeofenceId || 3,
+                                pitGeofenceId: lastPitGeofenceIdRef.current || 2,
+                                dumpingName: dumpInfo?.name || 'Disposal Timbunan',
                                 loadType: selectedMaterial,
+                                loadingTime: stageDurationsRef.current.lt,
+                                travelLoadTime: stageDurationsRef.current.tlt,
+                                dumpingTime: stageDurationsRef.current.dt,
+                                status: 'returning',
                             });
+                        } else if (speed === 0 && engineOn && prevStage !== 'IDLING') {
+                            // Slide 24 & 25: Idling = Speed 0 Engine On di luar Pit/Dumping
+                            haulingStageRef.current = 'IDLING';
+                            setHaulingStage('IDLING');
                         }
                         setActiveGeofence(null);
                     }
-
-                    const rawSpeed = Math.round((s.sp || 0) / 10);
-                    const speed = rawSpeed <= 1 ? 0 : rawSpeed;
 
                     setTelemetry(prev => {
                         let newDistance = prev.distance;
@@ -1759,6 +1833,8 @@ export default function Page() {
                             fuel: s.ft || 0,
                             satellites: s.gd || 0,
                             online: (s.ol === 1 || s.net === 3 || Boolean(s.gt)),
+                            engineOn,
+                            ptoOn: ptoOn || haulingStageRef.current === 'DUMPING',
                             lastUpdate: s.gt?.split('.')[0] ?? '-',
                             inGeofence,
                             gpsLocked: hasGPS,
