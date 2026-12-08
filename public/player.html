@@ -79,15 +79,8 @@
     </div>
 
     <script>
-        const REGISTERED_CMSV6_DEVS = [
-            '240078740672', '240078916025', '240078735201', '240079658477', 
-            '240079676909', '240079636952', '240078740557', '240078734998', 
-            '240078921470', '240078921678', '240078735110', '240078734980',
-            '240078916116', '240078915951'
-        ];
-        
         const params   = new URLSearchParams(window.location.search);
-        const devIdno  = params.get('dev') || '240078916116';
+        const devIdno  = (params.get('dev') || '').trim();
         const channel  = parseInt(params.get('ch') || '0', 10);
         const jsession = params.get('jsession');
 
@@ -137,7 +130,8 @@
         }
 
         // ── INIT STREAMING REALTIME LOGIC ──
-        const isRegistered = REGISTERED_CMSV6_DEVS.includes(devIdno);
+        // Semua perangkat yang memiliki Device ID valid dari CMSV6 langsung dihubungkan ke gateway stream
+        const isRegistered = Boolean(devIdno && devIdno !== 'null' && devIdno !== 'undefined' && !devIdno.startsWith('NO-DEV'));
 
         if (!isRegistered) {
             // Perangkat belum didaftarkan di CMSV6 server
