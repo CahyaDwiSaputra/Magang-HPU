@@ -307,27 +307,37 @@ export default function GpsTrackingPage() {
             .catch(() => {});
     }, [selectedSite]);
 
-    // Ambil data armada lengkap & status real-time langsung dari server CMSV6 HPU (10.10.0.33)
+    // Ambil data armada lengkap & status real-time langsung dari server CMSV6 HPU (10.10.0.33) + polling tiap 5 detik
     useEffect(() => {
-        fetch('/api/cmsv6/vehicles')
-            .then(res => res.json())
-            .then(data => {
-                if (data.result === 0 && Array.isArray(data.vehicles) && data.vehicles.length > 0) {
-                    const mapped = data.vehicles.map(mapCmsVehicleToGpsVehicle);
-                    setFleet(mapped);
+        let isInitialLoad = true;
+        const fetchVehicles = () => {
+            fetch('/api/cmsv6/vehicles')
+                .then(res => res.json())
+                .then(data => {
+                    if (data.result === 0 && Array.isArray(data.vehicles) && data.vehicles.length > 0) {
+                        const mapped = data.vehicles.map(mapCmsVehicleToGpsVehicle);
+                        setFleet(mapped);
 
-                    const onlineUnit = mapped.find((u: GpsVehicle) => u.dashcam_status === 'AVAILABLE' && u.plateNo.startsWith('HPA'))
-                                    || mapped.find((u: GpsVehicle) => u.dashcam_status === 'AVAILABLE')
-                                    || mapped[0];
-                    if (onlineUnit) {
-                        setSelectedVehicleId(prev => {
-                            const cur = mapped.find((u: GpsVehicle) => u.id === prev);
-                            return (cur && cur.dashcam_status === 'AVAILABLE') ? prev : onlineUnit.id;
-                        });
+                        if (isInitialLoad) {
+                            isInitialLoad = false;
+                            const onlineUnit = mapped.find((u: GpsVehicle) => u.dashcam_status === 'AVAILABLE' && u.plateNo.startsWith('HPA'))
+                                            || mapped.find((u: GpsVehicle) => u.dashcam_status === 'AVAILABLE')
+                                            || mapped[0];
+                            if (onlineUnit) {
+                                setSelectedVehicleId(prev => {
+                                    const cur = mapped.find((u: GpsVehicle) => u.id === prev);
+                                    return (cur && cur.dashcam_status === 'AVAILABLE') ? prev : onlineUnit.id;
+                                });
+                            }
+                        }
                     }
-                }
-            })
-            .catch(() => {});
+                })
+                .catch(() => {});
+        };
+
+        fetchVehicles();
+        const interval = setInterval(fetchVehicles, 5000);
+        return () => clearInterval(interval);
     }, []);
 
     const statusCounts = useMemo(() => {
@@ -881,9 +891,12 @@ export default function GpsTrackingPage() {
                                         <GeoJson
                                             data={haulingRoutes}
                                             styleCallback={(feature: any) => {
-                                                const site = feature?.properties?.site || 'HPA';
+                                                const featName = (feature?.properties?.name || '').toUpperCase();
+                                                let strokeColor = '#F59E0B';
+                                                if (featName.includes('BDA')) strokeColor = '#EA580C';
+                                                if (featName.includes('TAMBANG UTAMA')) strokeColor = '#3B82F6';
                                                 return {
-                                                    stroke: site === 'BDA' ? '#D97706' : '#2563EB',
+                                                    stroke: strokeColor,
                                                     strokeWidth: 4,
                                                     strokeOpacity: 0.85,
                                                     fill: 'none'

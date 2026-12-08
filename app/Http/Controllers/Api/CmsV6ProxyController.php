@@ -140,7 +140,7 @@ class CmsV6ProxyController extends Controller
         }
 
         // Ambil status real-time langsung dari server CMSV6 HPU Monitoring (10.10.0.33:8088)
-        $statusMap = Cache::remember('cmsv6_online_map_v6', 10, function() use ($vehicles) {
+        $statusMap = Cache::remember('cmsv6_online_map_v6', 45, function() use ($vehicles) {
             $map = [];
             $devIds = array_filter(array_column($vehicles, 'deviceNo'));
             
