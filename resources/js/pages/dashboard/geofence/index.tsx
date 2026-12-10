@@ -728,7 +728,7 @@ export default function GeofencePage() {
             radius: calculatedRadius,
             color: drawShape === 'line' ? '#EA580C' : drawShape === 'circle' ? '#16A34A' : '#2563EB',
             address: `Area Konsesi Tambang PT HPU Site ${detectedSite}`,
-            material: defaultType === 'road' ? 'OB' : 'COAL',
+            material: detectedSite === 'BDA' ? 'COAL' : (defaultType === 'road' ? 'OB' : 'COAL'),
             geometry_type: drawShape,
             coordinates_json: JSON.stringify(drawnPoints),
         });
@@ -752,7 +752,7 @@ export default function GeofencePage() {
             radius: 250,
             color: '#16A34A',
             address: `Area Konsesi Tambang PT HPU Site ${detectedSite}`,
-            material: 'COAL',
+            material: detectedSite === 'BDA' ? 'COAL' : 'COAL',
             geometry_type: 'circle',
             coordinates_json: '',
         });
@@ -2080,7 +2080,11 @@ export default function GeofencePage() {
                                 <div>
                                     <label className="block text-slate-700 font-bold mb-1">Jenis Material Tambang</label>
                                     <select
-                                        value={formGeofence.material}
+                                        value={
+                                            formGeofence.site === 'BDA' && /jetty|pelabuhan|port|\brom\b/i.test(formGeofence.name)
+                                                ? 'COAL'
+                                                : formGeofence.material
+                                        }
                                         onChange={e => setFormGeofence({ ...formGeofence, material: e.target.value })}
                                         className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 focus:outline-hidden focus:border-blue-500 text-xs font-semibold"
                                     >
@@ -2091,6 +2095,11 @@ export default function GeofencePage() {
                                         <option value="LIMONIT">Limonit</option>
                                         <option value="SAPROLIT">Saprolit</option>
                                     </select>
+                                    {(formGeofence.site === 'BDA' || /jetty|pelabuhan|port|\brom\b/i.test(formGeofence.name)) && (
+                                        <p className="text-[10px] text-emerald-700 font-semibold mt-1">
+                                            Area kepelabuhan / Jetty / ROM Site BDA otomatis menggunakan material Batubara (COAL).
+                                        </p>
+                                    )}
                                 </div>
                             </div>
 

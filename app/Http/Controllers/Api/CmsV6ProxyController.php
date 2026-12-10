@@ -215,6 +215,23 @@ class CmsV6ProxyController extends Controller
             'BDA' => MasterFleetService::resolveActiveShift('BDA'),
         ];
 
+        // Hitung ritasi aktual pada shift aktif per device_id / unit_code
+        $shiftRitCounts = [];
+        try {
+            $shiftStart = MasterFleetService::currentShiftStartAt('HPA');
+            $shiftLogs = \App\Models\RitasiLog::where('entered_at', '>=', $shiftStart->copy()->timezone(config('app.timezone', 'UTC')))
+                ->get(['device_id', 'unit_code']);
+            foreach ($shiftLogs as $rl) {
+                if (!empty($rl->device_id)) {
+                    $shiftRitCounts[$rl->device_id] = ($shiftRitCounts[$rl->device_id] ?? 0) + 1;
+                }
+                if (!empty($rl->unit_code)) {
+                    $shiftRitCounts[$rl->unit_code] = ($shiftRitCounts[$rl->unit_code] ?? 0) + 1;
+                }
+            }
+        } catch (\Throwable $e) {
+        }
+
         $availCount = 0;
         $lostCount  = 0;
         $notAvailCount = 0;
@@ -377,7 +394,13 @@ class CmsV6ProxyController extends Controller
             $v['dedicated_status']    = $cfg['dedicated_status'] ?? null;
             $v['status_reason']       = $cfg['status_reason'] ?? null;
             $v['status_updated_at']   = $cfg['status_updated_at'] ?? null;
-            $v['material']            = $cfg['material'] ?? ($activeZone['material'] ?? (str_contains((string) $unitId, 'COAL') ? 'COAL' : 'OB'));
+            $v['material']            = MasterFleetService::resolveMaterial(
+                $unitSite,
+                $activeZone['name'] ?? ($cfg['pit_location'] ?? null),
+                $cfg['material'] ?? ($activeZone['material'] ?? (str_contains((string) $unitId, 'COAL') ? 'COAL' : null))
+            );
+            $v['ritasi_today']        = (int) ($shiftRitCounts[$devId] ?? ($shiftRitCounts[$unitId] ?? ($shiftRitCounts[$v['plateNo'] ?? ''] ?? 0)));
+            $v['plan_rit_shift']      = MasterFleetService::PLAN_RIT_PER_UNIT_SHIFT;
             $v['submaterial']         = $cfg['submaterial'] ?? null;
             $v['pit_location']        = $cfg['pit_location'] ?? ($activeZone['name'] ?? null);
             $v['productivity_problem'] = $cfg['productivity_problem'] ?? null;

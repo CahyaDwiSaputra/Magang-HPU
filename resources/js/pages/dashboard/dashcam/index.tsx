@@ -706,8 +706,9 @@ export default function Page() {
                 isLastKnown: true,
             }));
 
-            // Auto-pan ke lokasi konsesi site armada terkait
+            // Auto-pan ke lokasi konsesi site armada terkait + set default material BDA=COAL
             const isBda = currentVehicle.site?.includes('BDA') || currentVehicle.id.startsWith('BDA') || currentVehicle.plateNo.startsWith('BDA');
+            setSelectedMaterial(isBda ? 'COAL' : 'OB');
             if (isBda) {
                 setMapCenter([-1.119625, 115.020731]);
                 setMapZoom(12);
@@ -1248,8 +1249,11 @@ export default function Page() {
             if (data.status === 'ok') {
                 setRitasiToday(data.count ?? 0);
                 void fetchRitasiToday();
-                setGeofenceNotice(`RITASI TERCATAT (+1 RIT)! Unit ${currentVehicle?.plateNo || ''} [${params?.loadType || selectedMaterial}] keluar ${params?.dumpingName || 'Disposal'} menuju PIT. Total hari ini: ${data.count} RIT.`);
+                setGeofenceNotice(`RITASI TERCATAT (+1 RIT)! Unit ${currentVehicle?.plateNo || ''} [${params?.loadType || selectedMaterial}] keluar ${params?.dumpingName || 'Disposal'} menuju PIT. Total shift ini: ${data.count} / 3 RIT Plan.`);
                 setTimeout(() => setGeofenceNotice(null), 8000);
+            } else if (data.status === 'rejected' && data.message) {
+                setGeofenceNotice(data.message);
+                setTimeout(() => setGeofenceNotice(null), 10000);
             }
         } catch (e) {
             console.error("Gagal mencatat ritasi:", e);
@@ -1805,6 +1809,13 @@ export default function Page() {
 
                     if (currentFoundGeofence) {
                         setActiveGeofence(currentFoundGeofence);
+                        // Aturan Pak Taufiq: Site BDA area kepelabuhan / Jetty Room / ROM pasti material Batubara (COAL)
+                        if (
+                            currentVehicle.site?.toUpperCase().includes('BDA') ||
+                            /jetty|pelabuhan|port|\brom\b/i.test(currentFoundGeofence.name || '')
+                        ) {
+                            setSelectedMaterial('COAL');
+                        }
                         // Slide 25: Masuk ke Pit Loading (Speed 0, Engine ON, di Geofence PIT)
                         if (currentFoundGeofence.type === 'loading') {
                             if (prevStage === 'TRAVEL_KOSONG') {

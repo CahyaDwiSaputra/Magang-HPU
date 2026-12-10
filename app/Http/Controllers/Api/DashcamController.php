@@ -771,16 +771,24 @@ class DashcamController extends Controller
             $coordsJson = json_encode([[$lat, $lng]]);
         }
 
+        $resolvedSite = strtoupper(trim((string) $request->input('site', 'HPA')));
+        $resolvedName = trim((string) $request->input('name'));
+        $resolvedMaterial = MasterFleetService::resolveMaterial(
+            $resolvedSite,
+            $resolvedName,
+            (string) $request->input('material', 'OB')
+        );
+
         $geofence = \App\Models\Geofence::create([
-            'name'             => trim((string) $request->input('name')),
-            'site'             => strtoupper(trim((string) $request->input('site', 'HPA'))),
+            'name'             => $resolvedName,
+            'site'             => $resolvedSite,
             'type'             => $request->input('type'),
             'latitude'         => (float) $request->input('latitude'),
             'longitude'        => (float) $request->input('longitude'),
             'radius'           => (int) $request->input('radius'),
             'color'            => $color,
             'address'          => $request->input('address', 'Area Tambang HPU'),
-            'material'         => strtoupper((string) $request->input('material', 'OB')),
+            'material'         => $resolvedMaterial,
             'geometry_type'    => $request->input('geometry_type', 'circle'),
             'coordinates_json' => $coordsJson,
         ]);
@@ -870,16 +878,24 @@ class DashcamController extends Controller
             }
         }
 
+        $resolvedSite = strtoupper(trim((string) $request->input('site', $geofence->site ?: 'HPA')));
+        $resolvedName = trim((string) $request->input('name'));
+        $resolvedMaterial = MasterFleetService::resolveMaterial(
+            $resolvedSite,
+            $resolvedName,
+            (string) $request->input('material', $geofence->material ?: 'OB')
+        );
+
         $geofence->update([
-            'name'             => trim((string) $request->input('name')),
-            'site'             => strtoupper(trim((string) $request->input('site', $geofence->site ?: 'HPA'))),
+            'name'             => $resolvedName,
+            'site'             => $resolvedSite,
             'type'             => $request->input('type'),
             'latitude'         => (float) $request->input('latitude'),
             'longitude'        => (float) $request->input('longitude'),
             'radius'           => (int) $request->input('radius'),
             'color'            => $color,
             'address'          => $request->input('address', $geofence->address),
-            'material'         => strtoupper((string) $request->input('material', $geofence->material ?: 'OB')),
+            'material'         => $resolvedMaterial,
             'geometry_type'    => $request->input('geometry_type', $geofence->geometry_type ?: 'circle'),
             'coordinates_json' => $coordsJson,
         ]);
@@ -912,6 +928,27 @@ class DashcamController extends Controller
             $dumpingGeofence = \App\Models\Geofence::where('type', 'dumping')->first() 
                 ?: \App\Models\Geofence::first();
             $dumpingGeofenceId = $dumpingGeofence?->id;
+        }
+
+        $pitModel = $pitGeofenceId ? \App\Models\Geofence::find($pitGeofenceId) : null;
+        $dumpModel = $dumpingGeofenceId ? \App\Models\Geofence::find($dumpingGeofenceId) : null;
+        $zoneSite = $dumpModel?->site ?: ($pitModel?->site ?: (str_contains(strtoupper((string) $unitCode), 'BDA') ? 'BDA' : 'HPA'));
+        $zoneLabel = trim(($dumpModel?->name ?? '') . ' ' . ($pitModel?->name ?? ''));
+        $loadType = MasterFleetService::resolveMaterial($zoneSite, $zoneLabel, $loadType);
+
+        // Validasi batas wajar ritasi per shift: 1 shift plan 3 rit, hasil >= 6 rit tidak mungkin (anomali)
+        $shiftStart = MasterFleetService::currentShiftStartAt($zoneSite);
+        $shiftCount = \App\Models\RitasiLog::where('device_id', $deviceId)
+            ->where('entered_at', '>=', $shiftStart->copy()->timezone(config('app.timezone', 'UTC')))
+            ->count();
+
+        if ($shiftCount >= (MasterFleetService::IMPOSSIBLE_RIT_PER_SHIFT - 1)) {
+            return response()->json([
+                'status'  => 'rejected',
+                'reason'  => 'IMPOSSIBLE_SHIFT_RITASI',
+                'message' => "Ritasi ditolak: unit {$unitCode} sudah tercatat {$shiftCount} rit pada shift ini. Target plan 1 shift = " . MasterFleetService::PLAN_RIT_PER_UNIT_SHIFT . " rit dan >= " . MasterFleetService::IMPOSSIBLE_RIT_PER_SHIFT . " rit dalam 1 shift tidak mungkin tercapai.",
+                'count'   => $shiftCount,
+            ], 422);
         }
 
         $loadingTime     = (int) $request->input('loading_time', 180);       // detik (LT)
@@ -1353,10 +1390,29 @@ class DashcamController extends Controller
             $mfDesc   = 'Alat muat dan alat angkut serasi, tidak ada antrian maupun waktu tunggu.';
         }
 
-        // Slide 27: Target Ritasi Plan vs Aktual berdasarkan jadwal msshift aktif
-        $hourElapsed = max(1, (int) ($activeShift['hours_elapsed'] ?? 1));
-        $ritasiActual = $todayLogs->count();
-        $ritasiPlan   = max(10, (int) round($totalHaulers * 0.45 * $hourElapsed));
+        // Target Ritasi Plan vs Aktual per shift: 1 unit = plan 3 rit / shift, >= 6 rit tidak mungkin (anomali)
+        $shiftStart = MasterFleetService::currentShiftStartAt($site === 'ALL' ? 'HPA' : $site);
+        $shiftLogs = \App\Models\RitasiLog::where('entered_at', '>=', $shiftStart->copy()->timezone(config('app.timezone', 'UTC')))->get();
+        $ritasiActual = $shiftLogs->count();
+        $planPerUnitShift = MasterFleetService::PLAN_RIT_PER_UNIT_SHIFT;
+        $impossibleThreshold = MasterFleetService::IMPOSSIBLE_RIT_PER_SHIFT;
+        $ritasiPlan = max($planPerUnitShift, $totalHaulers * $planPerUnitShift);
+
+        $unitShiftCounts = [];
+        foreach ($shiftLogs as $sl) {
+            $k = $sl->unit_code ?: $sl->device_id;
+            $unitShiftCounts[$k] = ($unitShiftCounts[$k] ?? 0) + 1;
+        }
+        $ritasiAnomalies = [];
+        foreach ($unitShiftCounts as $uCode => $cnt) {
+            if ($cnt >= $impossibleThreshold) {
+                $ritasiAnomalies[] = [
+                    'unit_code' => $uCode,
+                    'count'     => $cnt,
+                    'message'   => "Anomali ritasi: {$uCode} tercatat {$cnt} rit dalam 1 shift (>= {$impossibleThreshold} rit tidak wajar, plan {$planPerUnitShift} rit/shift).",
+                ];
+            }
+        }
 
         // Ambil Parameter Master OB & Distance (ms_base_ob_and_distance) & Fuel Ratio Coal (ms_fuel_ratio_coal)
         $baseObBySite = $catalog['base_ob_by_site'] ?? [];
@@ -1443,10 +1499,13 @@ class DashcamController extends Controller
                 'desc'   => $mfDesc,
             ],
             'ritasi_plan_vs_actual' => [
-                'plan'   => $ritasiPlan,
-                'actual' => $ritasiActual,
-                'gap'    => $ritasiActual - $ritasiPlan,
-                'is_below_plan' => $ritasiActual < $ritasiPlan,
+                'plan'                          => $ritasiPlan,
+                'plan_per_unit_shift'           => $planPerUnitShift,
+                'impossible_threshold_per_shift' => $impossibleThreshold,
+                'actual'                        => $ritasiActual,
+                'gap'                           => $ritasiActual - $ritasiPlan,
+                'is_below_plan'                 => $ritasiActual < $ritasiPlan,
+                'anomalies'                     => $ritasiAnomalies,
             ],
         ]);
     }

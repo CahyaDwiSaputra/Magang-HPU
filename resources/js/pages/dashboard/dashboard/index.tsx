@@ -215,7 +215,10 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
     const speed = cv.speed !== undefined ? cv.speed : 0;
     const model = cv.model || 'Dump Truck Hauling';
     const simper = isExca ? 'SIMPER B2 Alat Berat (PC2000)' : (isHd ? 'SIMPER B2 Umum (CAT 777)' : `SIMPER B2 Umum (${model})`);
-    const rawMat = String(cv.material || (cv.id.includes('COAL') ? 'COAL' : 'OB')).toUpperCase();
+    const isJettyOrPortZone = /jetty|pelabuhan|port|\brom\b/i.test(String(cv.active_geofence?.name || cv.pit_location || ''));
+    const rawMat = isJettyOrPortZone
+        ? 'COAL'
+        : String(cv.material || ((site === 'BDA' || cv.id.includes('COAL')) ? 'COAL' : 'OB')).toUpperCase();
     const loadType: MaterialType = (['OB', 'COAL', 'MUD', 'LIMONIT', 'SAPROLIT', 'TOP SOIL'].includes(rawMat) ? rawMat : 'OB') as MaterialType;
     const haulingStage = cv.hauling_stage || (status === 'TRAVEL_ISI' ? 'TRAVEL_ISI' : status === 'TRAVEL_KOSONG' ? 'TRAVEL_KOSONG' : status === 'IDLING' ? 'IDLING' : isExca && status === 'WORKING' ? 'LOADING' : 'IDLE');
     const shiftInfo = cv.active_shift;
@@ -292,7 +295,7 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
             cycleTimeMinutes: Math.round((19 + (devNum % 8)) * 10) / 10,
             hourMeter: Math.round((4500 + (devNum * 4.2)) * 10) / 10,
             tripProgress: haulingStage === 'LOADING' ? 15 : haulingStage === 'TRAVEL_ISI' ? 50 : haulingStage === 'DUMPING' ? 75 : haulingStage === 'TRAVEL_KOSONG' ? 92 : 0,
-            totalRit: 12 + (devNum % 16),
+            totalRit: Number(cv.ritasi_today ?? 0),
             loadType,
             startTime: shiftStartWita,
             endTime: shiftEndWita,
@@ -611,8 +614,19 @@ export default function GpsTrackingPage() {
                 id: 'alert-ritasi',
                 type: 'RITASI_PLAN',
                 severity: 'rose',
-                title: `Ritasi Aktual < Plan (${analytics.ritasi_plan_vs_actual.actual}/${analytics.ritasi_plan_vs_actual.plan} Rit)`,
-                detail: `Selisih ${analytics.ritasi_plan_vs_actual.gap} rit terhadap target shift saat ini.`,
+                title: `Ritasi Aktual < Plan (${analytics.ritasi_plan_vs_actual.actual}/${analytics.ritasi_plan_vs_actual.plan} Rit • 3 Rit/Unit/Shift)`,
+                detail: `Selisih ${analytics.ritasi_plan_vs_actual.gap} rit terhadap target plan 3 rit per unit per shift.`,
+            });
+        }
+        const overSixRitUnits = siteUnits.filter(u => (u.telemetry.totalRit || 0) >= 6);
+        if (overSixRitUnits.length > 0 || (analytics?.ritasi_plan_vs_actual?.anomalies?.length ?? 0) > 0) {
+            const firstAnom = overSixRitUnits[0]?.unitCode || analytics?.ritasi_plan_vs_actual?.anomalies?.[0]?.unit_code || 'Unit';
+            alerts.push({
+                id: 'alert-ritasi-anomaly',
+                type: 'RITASI_ANOMALY',
+                severity: 'rose',
+                title: `Anomali Ritasi >= 6 Rit/Shift (${firstAnom})`,
+                detail: 'Hasil >= 6 rit dalam 1 shift tidak mungkin tercapai (plan normal 3 rit/shift). Periksa duplikasi GPS/PTO.',
             });
         }
         if (loadVarianceUnits.length > 0) {
@@ -1383,9 +1397,20 @@ export default function GpsTrackingPage() {
                             </div>
                             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                                 <div className="bg-sky-50/80 border border-sky-200/70 rounded-xl p-3">
-                                    <div className="text-[10px] font-bold text-slate-500 uppercase">RITASI</div>
+                                    <div className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-between gap-1">
+                                        <span>RITASI</span>
+                                        {hasExplicitUnitSelection && kpiSummary.totalRit >= 6 && (
+                                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 font-bold" title="Hasil >= 6 rit per shift tidak mungkin terjadi">
+                                                Anomali
+                                            </span>
+                                        )}
+                                    </div>
                                     <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.totalRit} <span className="text-xs font-bold text-slate-500">Ritasi</span></div>
-                                    <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">{activeShift.short_label}</div>
+                                    <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                                        {hasExplicitUnitSelection
+                                            ? `Plan: 3 Rit / Shift • ${activeShift.short_label}`
+                                            : `Plan: ${analytics?.ritasi_plan_vs_actual?.plan ?? 3} Rit (3/Unit) • ${activeShift.short_label}`}
+                                    </div>
                                 </div>
                                 <div className="bg-amber-50/80 border border-amber-200/70 rounded-xl p-3">
                                     <div className="text-[10px] font-bold text-slate-500 uppercase">CYCLE TIME</div>
@@ -1549,9 +1574,13 @@ export default function GpsTrackingPage() {
                                                 <span className={`w-2 h-2 rounded-full ${MATERIAL_COLORS[selectedUnit.telemetry.loadType]?.dot || 'bg-slate-600'}`}></span>
                                                 Muatan : {selectedUnit.telemetry.loadType}
                                             </span>
-                                            <span className="bg-blue-50 text-blue-700 text-xs font-black px-2.5 py-0.5 rounded-full border border-blue-200 flex items-center gap-1">
-                                                <Flag className="w-3 h-3 text-blue-600" />
-                                                {selectedUnit.telemetry.totalRit} RIT
+                                            <span className={`text-xs font-black px-2.5 py-0.5 rounded-full border flex items-center gap-1 ${
+                                                selectedUnit.telemetry.totalRit >= 6
+                                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                                    : 'bg-blue-50 text-blue-700 border-blue-200'
+                                            }`}>
+                                                <Flag className="w-3 h-3" />
+                                                {selectedUnit.telemetry.totalRit} / 3 RIT Plan
                                             </span>
                                         </div>
                                     </div>

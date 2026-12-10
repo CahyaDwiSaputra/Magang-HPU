@@ -30,6 +30,43 @@ class MasterFleetService
     public const EQUIPMENT_CACHE_KEY = 'hpu_master_equipments_v1';
     public const TRUCK_FACTOR_CACHE_KEY = 'hpu_master_truck_factors_v1';
     public const CATALOG_CACHE_KEY = 'hpu_master_full_catalog_v2';
+    public const PLAN_RIT_PER_UNIT_SHIFT = 3;
+    public const IMPOSSIBLE_RIT_PER_SHIFT = 6;
+
+    /**
+     * Aturan Operasional Pak Taufiq:
+     * Site BDA area kepelabuhan / Jetty Room / Port / ROM pasti material Batubara (COAL).
+     */
+    public static function resolveMaterial(?string $site, ?string $zoneName = null, ?string $explicitMaterial = null): string
+    {
+        $siteUpper = strtoupper(trim((string) $site));
+        $zone = strtolower(trim((string) $zoneName));
+        $mat = strtoupper(trim((string) $explicitMaterial));
+
+        if ($zone !== '' && preg_match('/jetty|pelabuhan|port|rom/', $zone)) {
+            return 'COAL';
+        }
+        if ($siteUpper === 'BDA' && ($mat === '' || $mat === 'OB') && !preg_match('/disposal\s+ob|\bwmp\b|\bmud\b/', $zone)) {
+            return 'COAL';
+        }
+        return $mat !== '' ? $mat : 'OB';
+    }
+
+    /**
+     * Waktu mulai shift aktif saat ini (WITA) untuk validasi ritasi per shift (plan 3 rit, < 6 rit).
+     */
+    public static function currentShiftStartAt(?string $siteCode = 'HPA'): \Carbon\CarbonInterface
+    {
+        $shift = self::resolveActiveShift($siteCode);
+        $nowWita = Carbon::now('Asia/Makassar');
+        $startHm = (string) ($shift['start_time'] ?? '06:00');
+        [$h, $m] = array_pad(explode(':', $startHm), 2, '0');
+        $start = $nowWita->copy()->setTime((int) $h, (int) $m, 0);
+        if ($start->gt($nowWita)) {
+            $start = $start->subDay();
+        }
+        return $start;
+    }
 
     public static function clearShiftCache(): void
     {

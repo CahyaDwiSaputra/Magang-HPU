@@ -276,31 +276,44 @@ class MonitorDashcamTelemetry extends Command
                                 $timeWita         = now()->format('H:i:s');
                                 $dumpingId        = $lastDumpingId ?? 3;
                                 $dumpingName      = $lastDumpingName ?? 'Disposal Timbunan';
+                                $unitCode         = config('services.cmsv6.unit_code', 'DT-' . substr($deviceId, -5));
+                                $resolvedMaterial = \App\Services\MasterFleetService::resolveMaterial(
+                                    $inOperationalGeofence?->site ?? (str_contains(strtoupper($unitCode), 'BDA') ? 'BDA' : 'HPA'),
+                                    $dumpingName,
+                                    $activeLoadType
+                                );
 
-                                $newRitasi = \App\Models\RitasiLog::create([
-                                    'device_id'           => $deviceId,
-                                    'unit_code'           => config('services.cmsv6.unit_code', 'DT-' . substr($deviceId, -5)),
-                                    'load_type'           => $activeLoadType,
-                                    'geofence_id'         => $dumpingId,
-                                    'pit_geofence_id'     => $lastPitId,
-                                    'dumping_geofence_id' => $dumpingId,
-                                    'loading_time'        => $loadingTimeSec ?: 180,
-                                    'travel_load_time'    => $travelLoadTimeSec ?: 480,
-                                    'dumping_time'        => $dumpingTimeSec ?: 90,
-                                    'travel_empty_time'   => $estEmptySec,
-                                    'cycle_time_minutes'  => $cycleMinutes,
-                                    'distance_km'         => $distanceKm,
-                                    'pto_confirmed'       => $ptoOn || true,
-                                    'status'              => 'returning',
-                                    'entered_at'          => now(),
-                                ]);
-                                $pendingRitasiLogId = $newRitasi->id;
-
-                                $totalRitasi = \App\Models\RitasiLog::where('device_id', $deviceId)
-                                    ->whereDate('entered_at', \Carbon\Carbon::today())
+                                $shiftStart = \App\Services\MasterFleetService::currentShiftStartAt($inOperationalGeofence?->site ?? 'HPA');
+                                $shiftRitCount = \App\Models\RitasiLog::where('device_id', $deviceId)
+                                    ->where('entered_at', '>=', $shiftStart->copy()->timezone(config('app.timezone', 'UTC')))
                                     ->count();
 
-                                $this->info("[{$timeWita}] RITASI #{$totalRitasi} TERCATAT (+1 RIT) keluar {$dumpingName} menuju PIT! LT={$loadingTimeSec}s, TLT={$travelLoadTimeSec}s, DT={$dumpingTimeSec}s.");
+                                if ($shiftRitCount >= (\App\Services\MasterFleetService::IMPOSSIBLE_RIT_PER_SHIFT - 1)) {
+                                    $this->warn("[{$timeWita}] RITASI DIABAIKAN: unit {$unitCode} sudah {$shiftRitCount} rit pada shift ini (>= 6 rit/shift tidak mungkin).");
+                                } else {
+                                    $newRitasi = \App\Models\RitasiLog::create([
+                                        'device_id'           => $deviceId,
+                                        'unit_code'           => $unitCode,
+                                        'load_type'           => $resolvedMaterial,
+                                        'geofence_id'         => $dumpingId,
+                                        'pit_geofence_id'     => $lastPitId,
+                                        'dumping_geofence_id' => $dumpingId,
+                                        'loading_time'        => $loadingTimeSec ?: 180,
+                                        'travel_load_time'    => $travelLoadTimeSec ?: 480,
+                                        'dumping_time'        => $dumpingTimeSec ?: 90,
+                                        'travel_empty_time'   => $estEmptySec,
+                                        'cycle_time_minutes'  => $cycleMinutes,
+                                        'distance_km'         => $distanceKm,
+                                        'pto_confirmed'       => $ptoOn || true,
+                                        'status'              => 'returning',
+                                        'entered_at'          => now(),
+                                    ]);
+                                    $pendingRitasiLogId = $newRitasi->id;
+
+                                    $totalRitasi = $shiftRitCount + 1;
+
+                                    $this->info("[{$timeWita}] RITASI #{$totalRitasi} TERCATAT (+1 RIT, {$resolvedMaterial}) keluar {$dumpingName} menuju PIT! LT={$loadingTimeSec}s, TLT={$travelLoadTimeSec}s, DT={$dumpingTimeSec}s.");
+                                }
                             }
                             // 5. Idling: Speed 0 & Engine ON di luar zona Loading/Dumping (Slide 24 & 25)
                             elseif (!$inOperationalGeofence && $isStopped && $engineOn && $currentStage !== 'IDLING') {
