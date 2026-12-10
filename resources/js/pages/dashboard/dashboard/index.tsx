@@ -1319,7 +1319,7 @@ export default function GpsTrackingPage() {
                                             <Overlay
                                                 key={`marker-${unit.id}`}
                                                 anchor={[unit.telemetry.latitude, unit.telemetry.longitude]}
-                                                offset={[17, 17]}
+                                                offset={[21, 21]}
                                             >
                                                 <div
                                                     onClick={(e) => {

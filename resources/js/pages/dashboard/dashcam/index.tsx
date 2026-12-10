@@ -3020,7 +3020,7 @@ export default function Page() {
                                                 telemetry.lat ?? (currentVehicle.site?.includes('BDA') ? -1.180000 : 2.045000),
                                                 telemetry.lng ?? (currentVehicle.site?.includes('BDA') ? 114.980000 : 117.200000)
                                             ]}
-                                            offset={[17, 17]}
+                                            offset={[21, 21]}
                                         >
                                             <div
                                                 onClick={(e) => {
