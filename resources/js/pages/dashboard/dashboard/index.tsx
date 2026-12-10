@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { HPU_FLEET } from '../dashcam/index';
 import { VehicleDirectionIcon } from '@/components/vehicle-direction-icon';
+import { normalizeMasterSites, useMasterSites } from '@/lib/master-sites';
 
 export type UnitOperationalStatus =
     | 'TRAVEL_ISI'
@@ -94,7 +95,7 @@ export type GpsVehicle = {
     category: 'MAIN' | 'GENERAL';
     type: 'HD' | 'EXCA' | 'DT' | 'WT' | 'FT' | 'LT';
     model: string;
-    site: 'HPA' | 'BDA';
+    site: string;
     siteName?: string;
     companyName?: string;
     status: UnitOperationalStatus;
@@ -200,16 +201,16 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
         status = 'STANDBY';
     }
 
-    const site = (cv.site || 'HPA').toUpperCase().includes('BDA') ? 'BDA' : 'HPA';
+    const site = String(cv.site || cv.master_site || 'HPA').toUpperCase().trim() || 'HPA';
     const devNum = parseInt(String(cv.deviceNo || '').slice(-4) || '1000', 10);
     const op = OPERATOR_POOL[devNum % OPERATOR_POOL.length];
 
     const lat = (typeof cv.latitude === 'number' && !isNaN(cv.latitude) && cv.latitude !== 0) 
         ? cv.latitude 
-        : (site === 'BDA' ? -1.135000 + ((devNum % 30) - 15) * 0.001 : 2.052100 + ((devNum % 30) - 15) * 0.001);
+        : (site.includes('BDA') ? -1.135000 + ((devNum % 30) - 15) * 0.001 : 2.052100 + ((devNum % 30) - 15) * 0.001);
     const lng = (typeof cv.longitude === 'number' && !isNaN(cv.longitude) && cv.longitude !== 0) 
         ? cv.longitude 
-        : (site === 'BDA' ? 114.920000 + ((devNum % 30) - 15) * 0.001 : 117.214500 + ((devNum % 30) - 15) * 0.001);
+        : (site.includes('BDA') ? 114.920000 + ((devNum % 30) - 15) * 0.001 : 117.214500 + ((devNum % 30) - 15) * 0.001);
 
     const speed = cv.speed !== undefined ? cv.speed : 0;
     const model = cv.model || 'Dump Truck Hauling';
@@ -244,8 +245,8 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
         category: isMain ? 'MAIN' : 'GENERAL',
         type: isExca ? 'EXCA' : (isHd ? 'HD' : (cv.type || 'DT')),
         model: model,
-        site: site as 'HPA' | 'BDA',
-        siteName: cv.site_name || (site === 'BDA' ? 'Batubara Duaribu Abadi' : 'Hamparan Anugrah Abadi'),
+        site: site,
+        siteName: cv.site_name || site,
         companyName: cv.company_name || 'Harmoni Panca Utama',
         status: status,
         manualStatus: cv.manual_status || 'AUTO',
@@ -351,7 +352,8 @@ const getStatusBadge = (status: GpsVehicle['status']) => {
 };
 
 export default function GpsTrackingPage() {
-    const [selectedSite, setSelectedSite] = useState<'ALL' | 'HPA' | 'BDA'>('ALL');
+    const [selectedSite, setSelectedSite] = useState<string>('ALL');
+    const hookMasterSites = useMasterSites();
     const [statusFilter, setStatusFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'WORKING' | 'STANDBY' | 'BREAKDOWN'>('ALL');
     const [typeFilter, setTypeFilter] = useState<'ALL' | 'MAIN' | 'GENERAL'>('ALL');
     const [searchQuery, setSearchQuery] = useState<string>('');
@@ -378,6 +380,10 @@ export default function GpsTrackingPage() {
     const [shiftSchedules, setShiftSchedules] = useState<Record<string, any>>({});
     const [masterSummary, setMasterSummary] = useState<any>(null);
     const [masterCatalog, setMasterCatalog] = useState<any>(null);
+    const siteOptions = useMemo(() => {
+        const fromCat = normalizeMasterSites(masterCatalog?.sites);
+        return fromCat.length > 0 ? fromCat : hookMasterSites;
+    }, [masterCatalog, hookMasterSites]);
     const [analytics, setAnalytics] = useState<any>(null);
     const [showUnitConfigModal, setShowUnitConfigModal] = useState<boolean>(false);
     const [cfgStatus, setCfgStatus] = useState<string>('AUTO');
@@ -790,13 +796,16 @@ export default function GpsTrackingPage() {
                             </span>
                             <select
                                 value={selectedSite}
-                                onChange={(e) => setSelectedSite(e.target.value as 'ALL' | 'HPA' | 'BDA')}
-                                className="bg-white border border-slate-200 text-xs font-bold text-slate-800 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer shadow-xs min-w-[210px]"
-                                title="Pilih Site Konsesi Tambang PT HPU"
+                                onChange={(e) => setSelectedSite(e.target.value)}
+                                className="bg-white border border-slate-200 text-xs font-bold text-slate-800 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer shadow-xs min-w-[230px]"
+                                title="Pilih Site Konsesi Tambang (Master Data mssite)"
                             >
-                                    <option value="ALL">Semua Site (ALL HPU)</option>
-                                    <option value="HPA">Site HPA (Berau)</option>
-                                    <option value="BDA">Site BDA (Barito)</option>
+                                <option value="ALL">Semua Site (ALL HPU)</option>
+                                {siteOptions.map((s) => (
+                                    <option key={s.site_id} value={s.site_id}>
+                                        Site {s.site_id} — {s.site_name}
+                                    </option>
+                                ))}
                             </select>
                         </div>
                     </div>

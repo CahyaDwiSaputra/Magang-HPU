@@ -13,6 +13,7 @@ import {
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { Map, Marker, Overlay, GeoJson } from 'pigeon-maps';
 import { VehicleDirectionIcon } from '@/components/vehicle-direction-icon';
+import { normalizeMasterSites, useMasterSites } from '@/lib/master-sites';
 
 export type FleetVehicle = {
     id: string;
@@ -286,6 +287,12 @@ export default function Page() {
     const [vehicleTypeFilter, setVehicleTypeFilter] = useState<'ALL' | 'DT' | 'EXCA' | 'FT'>('ALL');
     const [vehicleStatusFilter, setVehicleStatusFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'WORKING' | 'STANDBY' | 'BREAKDOWN'>('ALL');
     const [selectedSiteFilter, setSelectedSiteFilter] = useState<string>('ALL');
+    const hookMasterSites = useMasterSites();
+    const [apiMasterSites, setApiMasterSites] = useState<any>(null);
+    const siteOptions = useMemo(() => {
+        const fromApi = normalizeMasterSites(apiMasterSites);
+        return fromApi.length > 0 ? fromApi : hookMasterSites;
+    }, [apiMasterSites, hookMasterSites]);
     const [inspectedMapUnit, setInspectedMapUnit] = useState<boolean>(false);
     const [gpsPopupUnitId, setGpsPopupUnitId] = useState<string | null>(null);
     const [findingMediaModal, setFindingMediaModal] = useState<{
@@ -1673,6 +1680,7 @@ export default function Page() {
                 if (data.result === 0 && Array.isArray(data.vehicles) && data.vehicles.length > 0) {
                     if (data.shift_schedule) setShiftSchedules(data.shift_schedule);
                     if (data.master_summary) setMasterSummary(data.master_summary);
+                    if (data.master_sites) setApiMasterSites(data.master_sites);
                     setFleet(data.vehicles);
                     // Prioritaskan unit online dari Site HPA (yang selaras dengan peta rute hauling HPA)
                     const onlineHpaUnit = data.vehicles.find((v: FleetVehicle) => v.status === 'ONLINE' && v.plateNo.startsWith('HPA'));
@@ -2190,12 +2198,15 @@ export default function Page() {
                                 <select
                                     value={selectedSiteFilter}
                                     onChange={(e) => setSelectedSiteFilter(e.target.value)}
-                                    className="bg-white border border-slate-200 text-xs font-bold text-slate-800 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer shadow-xs min-w-[210px]"
-                                    title="Pilih Site Konsesi Tambang PT HPU"
+                                    className="bg-white border border-slate-200 text-xs font-bold text-slate-800 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer shadow-xs min-w-[230px]"
+                                    title="Pilih Site Konsesi Tambang (Master Data mssite)"
                                 >
-                                        <option value="ALL">Semua Site (ALL HPU)</option>
-                                    <option value="HPA">Site HPA (Berau)</option>
-                                    <option value="BDA">Site BDA (Barito)</option>
+                                    <option value="ALL">Semua Site (ALL HPU)</option>
+                                    {siteOptions.map((s) => (
+                                        <option key={s.site_id} value={s.site_id}>
+                                            Site {s.site_id} — {s.site_name}
+                                        </option>
+                                    ))}
                                 </select>
                             </div>
                         </div>

@@ -29,7 +29,7 @@ class MasterFleetService
     public const SHIFT_CACHE_KEY = 'hpu_master_shifts_v1';
     public const EQUIPMENT_CACHE_KEY = 'hpu_master_equipments_v1';
     public const TRUCK_FACTOR_CACHE_KEY = 'hpu_master_truck_factors_v1';
-    public const CATALOG_CACHE_KEY = 'hpu_master_full_catalog_v1';
+    public const CATALOG_CACHE_KEY = 'hpu_master_full_catalog_v2';
 
     public static function clearShiftCache(): void
     {
@@ -264,7 +264,7 @@ class MasterFleetService
                     ]
                 ])->toArray();
 
-                $sites = SiteModel::whereNull('deleted_at')->get()->mapWithKeys(function ($s) use ($companies) {
+                $sites = SiteModel::orderBy('siteID')->get()->mapWithKeys(function ($s) use ($companies) {
                     $sid = strtoupper(trim((string) $s->siteID));
                     $cid = strtoupper(trim((string) ($s->companyID ?? 'HPU')));
                     return [
@@ -573,7 +573,7 @@ class MasterFleetService
     /**
      * Gabungkan dan perkaya daftar armada CMSV6 dengan seluruh Master Data (msequipment, mssite, mscompanycode, msemployee, ms_truck_factor).
      */
-    public static function mergeAndEnrichFleet(array $cmsVehicles, array $operationalSites = ['HPA', 'BDA']): array
+    public static function mergeAndEnrichFleet(array $cmsVehicles, array $operationalSites = []): array
     {
         $masterList = self::getMasterEquipments();
         $truckFactorMap = self::getTruckFactorMap();
@@ -628,6 +628,9 @@ class MasterFleetService
                 $v['equipment_category'] = $matched['category'];
                 $v['category_desc']      = $matched['category_desc'];
                 $v['master_site']        = $matched['auth_group'];
+                if (!empty($matched['auth_group'])) {
+                    $v['site'] = $matched['auth_group'];
+                }
                 $v['company_code']       = $matched['company_code'];
                 $v['in_master_equipment'] = true;
 
@@ -649,10 +652,13 @@ class MasterFleetService
         }
         unset($v);
 
-        // 2. Tambahkan unit dari msequipment site operasional (HPA & BDA) yang belum ada di CMSV6
+        // 2. Tambahkan unit dari msequipment (seluruh site master jika operationalSites kosong) yang belum ada di CMSV6
         $addedFromMaster = 0;
         foreach ($masterList as $eq) {
-            if (!in_array($eq['auth_group'], $operationalSites, true)) {
+            if (!empty($operationalSites) && !in_array($eq['auth_group'], $operationalSites, true)) {
+                continue;
+            }
+            if (empty($eq['auth_group'])) {
                 continue;
             }
             if (isset($matchedMasterIds[$eq['equipment_id']])) {
@@ -701,9 +707,9 @@ class MasterFleetService
         $supCount = count($supervisorsPool);
 
         foreach ($cmsVehicles as $idx => &$v) {
-            $siteKey = strtoupper((string) ($v['site'] ?? 'HPA'));
-            $siteMeta = $sitesMap[$siteKey] ?? ($sitesMap[$v['master_site'] ?? 'HPA'] ?? null);
-            $v['site_name']    = $siteMeta['site_name'] ?? ($siteKey === 'BDA' ? 'Batubara Duaribu Abadi' : 'Hamparan Anugrah Abadi');
+            $siteKey = strtoupper((string) ($v['site'] ?? ($v['master_site'] ?? 'HPA')));
+            $siteMeta = $sitesMap[$siteKey] ?? ($sitesMap[$v['master_site'] ?? ''] ?? null);
+            $v['site_name']    = $siteMeta['site_name'] ?? $siteKey;
             $v['company_name'] = $siteMeta['company_name'] ?? 'Harmoni Panca Utama';
 
             $devId = (string) ($v['deviceNo'] ?? '');

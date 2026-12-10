@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Head } from '@inertiajs/react';
 import Layout from '@/components/layout-navbar';
 import { Map, Marker, Overlay, GeoJson, Draggable } from 'pigeon-maps';
+import { useMasterSites } from '@/lib/master-sites';
 import {
     MapPin,
     Map as MapIcon,
@@ -146,7 +147,8 @@ export default function GeofencePage() {
     const [isMapExpanded, setIsMapExpanded] = useState<boolean>(false);
 
     // ── STATE FILTER & SELEKSI ──
-    const [selectedSiteFilter, setSelectedSiteFilter] = useState<'ALL' | 'HPA' | 'BDA'>('ALL');
+    const [selectedSiteFilter, setSelectedSiteFilter] = useState<string>('ALL');
+    const siteOptions = useMasterSites();
     const [zoneFilterTab, setZoneFilterTab] = useState<'all' | 'loading' | 'dumping' | 'infrastructure' | 'road'>('all');
     const [zoneSearchQuery, setZoneSearchQuery] = useState<string>('');
     const [coordSearchInput, setCoordSearchInput] = useState<string>('');
@@ -971,7 +973,7 @@ export default function GeofencePage() {
     };
 
     // ── SITE FILTER SHORTCUTS ──
-    const handleSiteSwitch = (site: 'ALL' | 'HPA' | 'BDA') => {
+    const handleSiteSwitch = (site: string) => {
         setSelectedSiteFilter(site);
         if (site === 'BDA') {
             setMapCenter([-1.130544, 115.161056]); // Barito Selatan, Kalteng
@@ -981,10 +983,18 @@ export default function GeofencePage() {
             setMapCenter([2.045000, 117.200000]); // Berau, Kaltim
             setMapZoom(13.5);
             setGeofenceNotice('🧭 Peta dipusatkan ke Area Konsesi Site HPA Berau.');
-        } else {
+        } else if (site === 'ALL') {
             setMapCenter([0.450000, 116.200000]); // Panorama Seluruh Konsesi
             setMapZoom(8.5);
             setGeofenceNotice('🧭 Peta menampilkan seluruh konsesi tambang PT HPU.');
+        } else {
+            const siteGf = geofences.find(g => (g.site || '').toUpperCase() === site.toUpperCase());
+            if (siteGf) {
+                setMapCenter([Number(siteGf.latitude), Number(siteGf.longitude)]);
+                setMapZoom(13.5);
+            }
+            const siteObj = siteOptions.find(s => s.site_id === site);
+            setGeofenceNotice(`🧭 Filter Site ${site}${siteObj ? ` — ${siteObj.site_name}` : ''} aktif.`);
         }
         setTimeout(() => setGeofenceNotice(null), 4000);
     };
@@ -1028,13 +1038,16 @@ export default function GeofencePage() {
                             </span>
                             <select
                                 value={selectedSiteFilter}
-                                onChange={(e) => handleSiteSwitch(e.target.value as any)}
-                                className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer pr-1"
-                                title="Pilih Site Konsesi Tambang PT HPU"
+                                onChange={(e) => handleSiteSwitch(e.target.value)}
+                                className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer pr-1 max-w-[240px]"
+                                title="Pilih Site Konsesi Tambang (Master Data mssite)"
                             >
                                 <option value="ALL">Semua Site (ALL HPU)</option>
-                                <option value="HPA">Site HPA (Berau)</option>
-                                <option value="BDA">Site BDA (Barito)</option>
+                                {siteOptions.map((s) => (
+                                    <option key={s.site_id} value={s.site_id}>
+                                        Site {s.site_id} — {s.site_name}
+                                    </option>
+                                ))}
                             </select>
                         </div>
                     </div>
@@ -1960,7 +1973,7 @@ export default function GeofencePage() {
                                                 setFormGeofence(prev => ({
                                                     ...prev,
                                                     name: val,
-                                                    site: (found?.site && ['HPA','BDA','KDA','KJA'].includes(found.site)) ? found.site : prev.site
+                                                    site: found?.site ? found.site.toUpperCase() : prev.site
                                                 }));
                                             }
                                         }}
@@ -2005,11 +2018,18 @@ export default function GeofencePage() {
                                         onChange={e => setFormGeofence({ ...formGeofence, site: e.target.value })}
                                         className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 focus:outline-hidden focus:border-blue-500 text-xs font-semibold"
                                     >
-                                        <option value="HPA">Site HPA (Berau, Kaltim)</option>
-                                        <option value="BDA">Site BDA (Barito, Kalteng)</option>
-                                        <option value="KDA">Site KDA (Kalimantan)</option>
-                                        <option value="AMO">Site AMO</option>
-                                        <option value="KJA">Site KJA</option>
+                                        {siteOptions.length > 0 ? (
+                                            siteOptions.map((s) => (
+                                                <option key={`modal-site-${s.site_id}`} value={s.site_id}>
+                                                    Site {s.site_id} — {s.site_name}
+                                                </option>
+                                            ))
+                                        ) : (
+                                            <>
+                                                <option value="HPA">Site HPA — Hamparan Anugrah Abadi</option>
+                                                <option value="BDA">Site BDA — Batubara Duaribu Abadi</option>
+                                            </>
+                                        )}
                                     </select>
                                 </div>
 

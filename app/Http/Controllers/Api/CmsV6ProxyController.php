@@ -140,8 +140,8 @@ class CmsV6ProxyController extends Controller
             ];
         }
 
-        // Perkaya & gabungkan 137 unit CMSV6 dengan Master Equipment (msequipment) & Truck Factor (ms_truck_factor)
-        $mergedFleet    = MasterFleetService::mergeAndEnrichFleet($vehicles, ['HPA', 'BDA']);
+        // Perkaya & gabungkan 137 unit CMSV6 dengan Master Equipment (msequipment) & seluruh site mssite
+        $mergedFleet    = MasterFleetService::mergeAndEnrichFleet($vehicles, []);
         $vehicles       = $mergedFleet['vehicles'];
         $truckFactorMap = $mergedFleet['truck_factor_map'];
         $masterSummary  = $mergedFleet['master_summary'];

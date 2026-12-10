@@ -1324,7 +1324,7 @@ class DashcamController extends Controller
         // Hindari double-count hauler jika unit CMSV6 belum ter-mapping 1:1 ke equipment_id master
         $fleetPath = storage_path('app/cmsv6_base_fleet.json');
         $rawBase = file_exists($fleetPath) ? (json_decode(file_get_contents($fleetPath), true) ?: []) : [];
-        $mergedFleet = MasterFleetService::mergeAndEnrichFleet($rawBase, ['HPA', 'BDA']);
+        $mergedFleet = MasterFleetService::mergeAndEnrichFleet($rawBase, []);
         $baseFleet = $mergedFleet['vehicles'];
         if ($site !== 'ALL') {
             $baseFleet = array_values(array_filter($baseFleet, fn($v) => strtoupper($v['site'] ?? '') === $site));
