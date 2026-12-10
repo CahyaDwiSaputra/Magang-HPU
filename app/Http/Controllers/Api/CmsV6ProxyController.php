@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\MasterFleetService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -139,10 +140,19 @@ class CmsV6ProxyController extends Controller
             ];
         }
 
+        // Perkaya & gabungkan 137 unit CMSV6 dengan Master Equipment (msequipment) & Truck Factor (ms_truck_factor)
+        $mergedFleet    = MasterFleetService::mergeAndEnrichFleet($vehicles, ['HPA', 'BDA']);
+        $vehicles       = $mergedFleet['vehicles'];
+        $truckFactorMap = $mergedFleet['truck_factor_map'];
+        $masterSummary  = $mergedFleet['master_summary'];
+
         // Ambil status real-time langsung dari server CMSV6 HPU Monitoring (10.10.0.33:8088)
         $statusMap = Cache::remember('cmsv6_online_map_v6', 45, function() use ($vehicles) {
             $map = [];
-            $devIds = array_filter(array_column($vehicles, 'deviceNo'));
+            $devIds = array_values(array_filter(
+                array_column($vehicles, 'deviceNo'),
+                fn($d) => $d && !str_starts_with((string) $d, 'NO-DEV-')
+            ));
             
             // 1. Batch query device status (GPS, speed, online, s1 ACC/Engine, lc odometer, ft fuel, gd satellites) in chunks of 50
             if (!empty($devIds)) {
@@ -164,6 +174,7 @@ class CmsV6ProxyController extends Controller
                                     'gt'         => $st['gt'] ?? null,
                                     'lat'        => isset($st['lat']) ? $st['lat'] / 1000000.0 : null,
                                     'lng'        => isset($st['lng']) ? $st['lng'] / 1000000.0 : null,
+                                    'heading'    => (int) ($st['hx'] ?? 0),
                                     'engine_on'  => ($s1 & 1) === 1,
                                     'pto_on'     => ($s2 & 1) === 1,
                                     'fuel'       => (float) ($st['ft'] ?? 0),
@@ -190,9 +201,19 @@ class CmsV6ProxyController extends Controller
         $unitConfigsPath = storage_path('app/unit_configs.json');
         $unitConfigs = file_exists($unitConfigsPath) ? (json_decode(file_get_contents($unitConfigsPath), true) ?: []) : [];
 
-        // Cek jam pergantian shift (05:45-06:15 dan 17:45-18:15 WITA) untuk status Change Shift (Slide 24)
-        $witaHourMin = (int) now('Asia/Makassar')->format('Hi');
-        $isChangeShiftWindow = ($witaHourMin >= 545 && $witaHourMin <= 615) || ($witaHourMin >= 1745 && $witaHourMin <= 1815);
+        // Track engine start/stop & total engine_on - idling per shift
+        $engineLogPath = storage_path('app/unit_engine_log.json');
+        $engineLogs = file_exists($engineLogPath) ? (json_decode(file_get_contents($engineLogPath), true) ?: []) : [];
+        $todayKey = now()->format('Y-m-d');
+        $nowTs = time();
+        $engineLogDirty = false;
+
+        // Jadwal shift aktif per site langsung dari tabel msshift
+        $shiftBySiteCache = [
+            'ALL' => MasterFleetService::resolveActiveShift('HPA'),
+            'HPA' => MasterFleetService::resolveActiveShift('HPA'),
+            'BDA' => MasterFleetService::resolveActiveShift('BDA'),
+        ];
 
         $availCount = 0;
         $lostCount  = 0;
@@ -201,6 +222,13 @@ class CmsV6ProxyController extends Controller
         foreach ($vehicles as &$v) {
             $devId = $v['deviceNo'] ?? '';
             $unitId = $v['id'] ?? $devId;
+            $unitSite = strtoupper((string) ($v['site'] ?? 'HPA'));
+            if (!isset($shiftBySiteCache[$unitSite])) {
+                $shiftBySiteCache[$unitSite] = MasterFleetService::resolveActiveShift($unitSite);
+            }
+            $unitShift = $shiftBySiteCache[$unitSite];
+            $isChangeShiftWindow = (bool) ($unitShift['is_change_shift'] ?? false);
+
             $info = $statusMap[$devId] ?? null;
             $cfg  = $unitConfigs[$unitId] ?? ($unitConfigs[$devId] ?? []);
 
@@ -209,11 +237,49 @@ class CmsV6ProxyController extends Controller
             $speed      = $info['sp'] ?? 0;
             $lat        = $info['lat'] ?? null;
             $lng        = $info['lng'] ?? null;
+            $heading    = (int) ($info['heading'] ?? 0);
             $engineOn   = $info['engine_on'] ?? ($speed > 0 || $isOnline);
             $ptoOn      = $info['pto_on'] ?? false;
             $fuel       = $info['fuel'] ?? 0;
             $odometer   = $info['odometer'] ?? 0;
             $satellites = $info['satellites'] ?? 0;
+
+            // Update shift engine telemetry log (start_engine_time, stop_engine_time, engine_on_sec, idling_sec)
+            $shiftSessionKey = $todayKey . '_' . ($unitShift['shift_number'] ?? '1') . '_' . $unitId;
+            $elog = $engineLogs[$shiftSessionKey] ?? null;
+            if ($elog === null && $isOnline) {
+                $elog = [
+                    'start_engine_time' => $engineOn ? now()->format('H:i') : null,
+                    'stop_engine_time'  => null,
+                    'engine_on_sec'     => 0,
+                    'idling_sec'        => 0,
+                    'was_engine_on'     => $engineOn,
+                    'last_ts'           => $nowTs,
+                ];
+                $engineLogs[$shiftSessionKey] = $elog;
+                $engineLogDirty = true;
+            } elseif ($elog !== null && $info !== null) {
+                $dt = max(0, min(60, $nowTs - (int) ($elog['last_ts'] ?? $nowTs)));
+                if ($engineOn) {
+                    if (empty($elog['start_engine_time'])) {
+                        $elog['start_engine_time'] = now()->format('H:i');
+                    }
+                    $elog['engine_on_sec'] = (int) ($elog['engine_on_sec'] ?? 0) + $dt;
+                    if ($speed <= 2) {
+                        $elog['idling_sec'] = (int) ($elog['idling_sec'] ?? 0) + $dt;
+                    }
+                    $elog['was_engine_on'] = true;
+                } elseif (!empty($elog['was_engine_on'])) {
+                    $elog['stop_engine_time'] = now()->format('H:i');
+                    $elog['was_engine_on'] = false;
+                }
+                $elog['last_ts'] = $nowTs;
+                $engineLogs[$shiftSessionKey] = $elog;
+                $engineLogDirty = true;
+            }
+            $engineOnMin = $elog ? (int) round(($elog['engine_on_sec'] ?? 0) / 60) : 0;
+            $idlingMin   = $elog ? (int) round(($elog['idling_sec'] ?? 0) / 60) : 0;
+            $workingMin  = max(0, $engineOnMin - $idlingMin);
 
             if ($isOnline) {
                 // Unit sedang online dan streaming video HD live tersedia
@@ -285,18 +351,20 @@ class CmsV6ProxyController extends Controller
                 $opStatus = $isChangeShiftWindow ? 'CHANGE_SHIFT' : 'STANDBY';
             }
 
-            // Kapasitas vessel standar berdasar Truck Factor HPU (Slide 6 & ms_truck_factor)
-            $modelUpper = strtoupper((string) ($v['model'] ?? ''));
-            $vesselCap = 20;
-            if (str_contains($modelUpper, '777') || str_contains($modelUpper, '785')) $vesselCap = 40;
-            elseif (str_contains($modelUpper, 'FMX')) $vesselCap = 30;
-            elseif (str_contains($modelUpper, 'P460') || str_contains($modelUpper, 'SCANIA')) $vesselCap = 24;
-            elseif (str_contains($modelUpper, 'HD465')) $vesselCap = 23;
-            elseif (($v['type'] ?? '') === 'EXCA') $vesselCap = 12;
+            // Kapasitas vessel standar berdasar Truck Factor HPU (ms_truck_factor & msequipment)
+            $modelUpper = strtoupper(trim(((string) ($v['manufacturer'] ?? '')) . ' ' . ((string) ($v['model_number'] ?? '')) . ' ' . ((string) ($v['model'] ?? ''))));
+            $vesselCap = MasterFleetService::resolveVesselCapacity($modelUpper, (string) ($v['type'] ?? 'DT'), $truckFactorMap);
 
             $v['last_seen']          = $lastSeen;
+            $v['gps_time']           = $lastSeen;
+            $v['heading']            = $heading;
             $v['speed']              = $speed;
             $v['engine_on']          = $engineOn;
+            $v['start_engine_time']  = $elog['start_engine_time'] ?? null;
+            $v['stop_engine_time']   = $elog['stop_engine_time'] ?? null;
+            $v['engine_on_minutes']  = $engineOnMin;
+            $v['idling_minutes']     = $idlingMin;
+            $v['working_minutes']    = $workingMin;
             $v['pto_on']             = $ptoOn || ($haulingStage === 'DUMPING');
             $v['fuel_level']         = $fuel;
             $v['odometer_km']        = $odometer;
@@ -304,11 +372,25 @@ class CmsV6ProxyController extends Controller
             $v['operational_status'] = $opStatus;
             $v['hauling_stage']      = $haulingStage;
             $v['active_geofence']    = $activeZone ? ['id' => $activeZone['id'], 'name' => $activeZone['name'], 'type' => $activeZone['type']] : null;
-            $v['job_unit']           = $cfg['job_unit'] ?? (($v['type'] ?? '') === 'FT' ? 'Refueling Support' : (str_contains($modelUpper, 'COAL') ? 'Coal Hauling' : 'OB Removal'));
-            $v['material']           = $cfg['material'] ?? ($activeZone['material'] ?? (str_contains((string) $unitId, 'COAL') ? 'COAL' : 'OB'));
-            $v['supervisor']         = $cfg['supervisor'] ?? 'Rahmat H. (Pengawas Pit)';
-            $v['manual_status']      = $cfg['manual_status'] ?? 'AUTO';
-            $v['vessel_capacity']    = (float) ($cfg['vessel_capacity'] ?? $vesselCap);
+            // Job dan pengawas dikosongkan jika belum ada setting fleet di unit_configs.json
+            $v['job_unit']            = $cfg['job_unit'] ?? $cfg['dedicated_status'] ?? null;
+            $v['dedicated_status']    = $cfg['dedicated_status'] ?? null;
+            $v['status_reason']       = $cfg['status_reason'] ?? null;
+            $v['status_updated_at']   = $cfg['status_updated_at'] ?? null;
+            $v['material']            = $cfg['material'] ?? ($activeZone['material'] ?? (str_contains((string) $unitId, 'COAL') ? 'COAL' : 'OB'));
+            $v['submaterial']         = $cfg['submaterial'] ?? null;
+            $v['pit_location']        = $cfg['pit_location'] ?? ($activeZone['name'] ?? null);
+            $v['productivity_problem'] = $cfg['productivity_problem'] ?? null;
+            $v['supervisor']          = $cfg['supervisor'] ?? null;
+            $v['manual_status']       = $cfg['manual_status'] ?? 'AUTO';
+            $v['vessel_capacity']     = (float) ($cfg['vessel_capacity'] ?? $vesselCap);
+            $v['active_shift']        = $unitShift;
+            if (!empty($cfg['operator_name'])) {
+                $v['master_operator'] = array_merge($v['master_operator'] ?? [], [
+                    'name'   => $cfg['operator_name'],
+                    'source' => 'unit_config',
+                ]);
+            }
 
             if ($lat !== null && $lng !== null) {
                 $v['latitude']  = $lat;
@@ -322,6 +404,13 @@ class CmsV6ProxyController extends Controller
             }
         }
         unset($v);
+
+        if ($engineLogDirty) {
+            // Simpan hanya log H & H-1 agar ukuran file tetap ramping
+            $yesterdayKey = now()->subDay()->format('Y-m-d');
+            $engineLogs = array_filter($engineLogs, fn($_, $k) => str_starts_with((string) $k, $todayKey) || str_starts_with((string) $k, $yesterdayKey), ARRAY_FILTER_USE_BOTH);
+            @file_put_contents($engineLogPath, json_encode($engineLogs));
+        }
 
         // Urutkan:
         // 1) AVAILABLE (Live) pertama
@@ -346,6 +435,9 @@ class CmsV6ProxyController extends Controller
             'available_count'       => $availCount,
             'lost_connection_count' => $lostCount,
             'not_available_count'   => $notAvailCount,
+            'shift_schedule'        => $shiftBySiteCache,
+            'master_summary'        => $masterSummary,
+            'master_sites'          => MasterFleetService::getFullMasterCatalog()['sites'] ?? [],
             'vehicles'              => $vehicles,
         ]);
     }
@@ -393,118 +485,217 @@ class CmsV6ProxyController extends Controller
     }
 
     /**
+     * Filter alarm agar hanya menampilkan kejadian Hari Ini (H) dan 1 Hari Sebelumnya (H-1)
+     */
+    private function filterRecentAlarms(array $alarms): array
+    {
+        $cutoff = strtotime('yesterday 00:00:00');
+        return array_values(array_filter($alarms, function ($a) use ($cutoff) {
+            $ts = strtotime((string) ($a['time'] ?? ''));
+            return $ts === false || $ts >= $cutoff;
+        }));
+    }
+
+    /**
+     * Cari nama lokasi terdekat dari master geofence berdasarkan lat/lng
+     */
+    private function resolveNearestLocationLabel(?float $lat, ?float $lng, string $fallback = 'Jalur Hauling'): string
+    {
+        if ($lat && $lng) {
+            try {
+                $gfs = Cache::remember('hpu_all_geofences_loc_v1', 60, fn() => \App\Models\Geofence::get(['name', 'latitude', 'longitude', 'radius'])->toArray());
+                $bestName = null;
+                $bestDist = PHP_FLOAT_MAX;
+                foreach ($gfs as $gf) {
+                    $dLat = deg2rad(((float) $gf['latitude']) - $lat);
+                    $dLng = deg2rad(((float) $gf['longitude']) - $lng);
+                    $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat)) * cos(deg2rad((float) $gf['latitude'])) * sin($dLng / 2) ** 2;
+                    $dist = 6371000 * 2 * atan2(sqrt($a), sqrt(1 - $a));
+                    if ($dist < $bestDist) {
+                        $bestDist = $dist;
+                        $bestName = $gf['name'];
+                    }
+                }
+                if ($bestName && $bestDist <= 2500) {
+                    return $bestName;
+                }
+            } catch (\Throwable $e) {
+            }
+        }
+        return $fallback;
+    }
+
+    /**
      * GET /api/cmsv6/alarms
-     * Mengambil daftar alarm aktif yang selaras dengan Alarm Center CMSv6 (18 Alarm: Fierce Driving & GSensor)
+     * Mengambil daftar alarm aktif H & H-1 + pemantauan overspeed untuk semua vehicle
      */
     public function alarms(?Request $request = null): JsonResponse
     {
         $request = $request ?? request();
-        $alarms = Cache::get('cmsv6_active_alarms');
+        $alarms = Cache::get('cmsv6_active_alarms_v2');
 
         if ($alarms === null) {
             $alarms = $this->getInitialCmsv6Alarms();
-            Cache::put('cmsv6_active_alarms', $alarms, now()->addDays(7));
+            Cache::put('cmsv6_active_alarms_v2', $alarms, now()->addDays(7));
         }
 
-        // Cek apakah ada permintaan live_speed untuk memicu alarm dinamis (hanya jika live_speed=1)
-        $devId = $request->input('devIdno', $this->deviceId);
-        $statusData = null;
-        if ($request->boolean('live_speed', false)) {
+        $alarms = $this->filterRecentAlarms($alarms);
+        $dirty = false;
+
+        // Cek overspeed di seluruh kendaraan yang status live-nya tersimpan di statusMap cache
+        $statusMap = Cache::get('cmsv6_online_map_v6', []);
+        $baseFleetFile = storage_path('app/cmsv6_base_fleet.json');
+        $baseFleet = file_exists($baseFleetFile) ? (json_decode(file_get_contents($baseFleetFile), true) ?: []) : [];
+        $devToVeh = [];
+        foreach ($baseFleet as $bv) {
+            if (!empty($bv['deviceNo'])) {
+                $devToVeh[$bv['deviceNo']] = $bv;
+            }
+        }
+
+        // Jika live_speed=1 pada devIdno tertentu, sertakan status realtime-nya ke check list
+        $reqDevId = $request->input('devIdno', $this->deviceId);
+        if ($request->boolean('live_speed', false) && $reqDevId) {
             try {
                 $statusRes = $this->deviceStatus($request);
                 $statusData = $statusRes->getData(true);
-            } catch (\Throwable $e) {
-                $statusData = null;
-            }
-        }
-
-        $vehiclePlate = 'BDA-DT41107VV (RU-225)';
-        if ($devId === '240078916116') {
-            $vehiclePlate = 'HD-78501 (Trial UNS)';
-        } else if ($devId === '240078740557') {
-            $vehiclePlate = 'BDA-DT41110VV (RU-230)';
-        }
-
-        if (!empty($statusData['status'][0])) {
-            $s = $statusData['status'][0];
-            $speed = round(($s['sp'] ?? 0) / 10);
-            if ($speed > 40) {
-                // Pastikan overspeed alarm ada di daftar untuk armada ini
-                $hasOverspeed = false;
-                foreach ($alarms as $a) {
-                    if (($a['type'] ?? 0) === 101 && ($a['handle_status'] ?? '') === 'Untreated' && (($a['vehicle'] ?? '') === $vehiclePlate || ($a['devIdno'] ?? '') === $devId)) {
-                        $hasOverspeed = true;
-                        break;
-                    }
-                }
-                if (!$hasOverspeed) {
-                    array_unshift($alarms, [
-                        'guid'          => 'ALM-SPD-' . time(),
-                        'desc'          => "Overspeed Warning ({$speed} km/h > 40 km/h)",
-                        'category'      => 'Hauling Safety',
-                        'type'          => 101,
-                        'severity'      => 'critical',
-                        'handle_status' => 'Untreated',
-                        'current_state' => 'Alarming',
-                        'time'          => now()->format('Y-m-d H:i:s'),
-                        'vehicle'       => $vehiclePlate,
-                        'devIdno'       => $devId,
-                        'company'       => 'Hpu',
+                if (!empty($statusData['status'][0])) {
+                    $s = $statusData['status'][0];
+                    $statusMap[$reqDevId] = array_merge($statusMap[$reqDevId] ?? [], [
+                        'ol'  => ($s['ol'] ?? 0) == 1,
+                        'sp'  => ($s['sp'] ?? 0) / 10.0,
+                        'lat' => isset($s['lat']) ? $s['lat'] / 1000000.0 : null,
+                        'lng' => isset($s['lng']) ? $s['lng'] / 1000000.0 : null,
                     ]);
-                    Cache::put('cmsv6_active_alarms', $alarms, now()->addDays(7));
                 }
-            } else {
-                // Kecepatan normal (<= 40 km/h): hilangkan alarm overspeed dinamis lama yang belum ditangani
-                $cleanedAlarms = array_values(array_filter($alarms, function($a) use ($vehiclePlate, $devId) {
-                    $isAutoOverspeed = (($a['type'] ?? 0) === 101 && ($a['handle_status'] ?? '') === 'Untreated');
-                    if (!$isAutoOverspeed) return true;
-                    // Hapus jika milik kendaraan yang saat ini normal
-                    $matchesVeh = (($a['vehicle'] ?? '') === $vehiclePlate || ($a['devIdno'] ?? '') === $devId || ($a['vehicle'] ?? '') === 'TrialUNS2');
-                    return !$matchesVeh;
-                }));
-                if (count($cleanedAlarms) !== count($alarms)) {
-                    $alarms = $cleanedAlarms;
-                    Cache::put('cmsv6_active_alarms', $alarms, now()->addDays(7));
+            } catch (\Throwable $e) {
+            }
+        }
+
+        // Evaluasi overspeed untuk SEMUA vehicle (alarm tidak otomatis hilang sebelum diklik user)
+        foreach ($statusMap as $devId => $st) {
+            $speed = round((float) ($st['sp'] ?? 0));
+            $vehInfo = $devToVeh[$devId] ?? null;
+            $vehSite = strtoupper((string) ($vehInfo['site'] ?? 'HPA'));
+            $limit = str_contains($vehSite, 'BDA') ? 50 : 60;
+            if ($speed <= $limit) continue;
+
+            $vehiclePlate = $vehInfo['plateNo'] ?? ($devId === '240078916116' ? 'HD-78501 (Trial UNS)' : "Unit {$devId}");
+            $alreadyOpen = false;
+            foreach ($alarms as $a) {
+                if (($a['type'] ?? 0) === 101 && ($a['handle_status'] ?? '') === 'Untreated' && (($a['devIdno'] ?? '') === $devId || ($a['vehicle'] ?? '') === $vehiclePlate)) {
+                    $alreadyOpen = true;
+                    break;
                 }
             }
+            if (!$alreadyOpen) {
+                $loc = $this->resolveNearestLocationLabel($st['lat'] ?? null, $st['lng'] ?? null, "Jalur Hauling {$vehSite}");
+                array_unshift($alarms, [
+                    'guid'          => 'ALM-SPD-' . $devId . '-' . time(),
+                    'desc'          => "Overspeed Warning ({$speed} km/h > {$limit} km/h)",
+                    'category'      => 'Hauling Safety',
+                    'type'          => 101,
+                    'severity'      => 'critical',
+                    'handle_status' => 'Untreated',
+                    'current_state' => 'Alarming',
+                    'time'          => now()->format('Y-m-d H:i:s'),
+                    'location'      => $loc,
+                    'speed'         => $speed,
+                    'speed_limit'   => $limit,
+                    'vehicle'       => $vehiclePlate,
+                    'devIdno'       => $devId,
+                    'latitude'      => $st['lat'] ?? null,
+                    'longitude'     => $st['lng'] ?? null,
+                    'company'       => 'Hpu',
+                ]);
+                $dirty = true;
+            }
+        }
+
+        if ($dirty) {
+            Cache::put('cmsv6_active_alarms_v2', $alarms, now()->addDays(7));
         }
 
         $untreatedCount = count(array_filter($alarms, fn($a) => ($a['handle_status'] ?? 'Untreated') === 'Untreated'));
 
         return response()->json([
-            'result' => 0,
-            'total' => count($alarms),
+            'result'          => 0,
+            'total'           => count($alarms),
             'untreated_count' => $untreatedCount,
-            'alarms' => $alarms,
+            'alarms'          => $alarms,
         ]);
     }
 
     /**
      * POST /api/cmsv6/alarms/handle
-     * Selesaikan / Tangani 1 alarm spesifik (mirip Quick Handle di CMSv6)
+     * Selesaikan / Tangani 1 alarm spesifik
      */
     public function handleAlarm(Request $request): JsonResponse
     {
         $guid = $request->input('guid');
-        $alarms = Cache::get('cmsv6_active_alarms', $this->getInitialCmsv6Alarms());
+        $alarms = Cache::get('cmsv6_active_alarms_v2', $this->getInitialCmsv6Alarms());
 
         foreach ($alarms as &$a) {
             if ($a['guid'] === $guid) {
                 $a['handle_status'] = 'Handled';
                 $a['handled_at'] = now()->format('Y-m-d H:i:s');
+                $a['handle_remark'] = $request->input('handle_remark', 'Diverifikasi oleh Safety Officer');
                 break;
             }
         }
         unset($a);
 
-        Cache::put('cmsv6_active_alarms', $alarms, now()->addDays(7));
+        $alarms = $this->filterRecentAlarms($alarms);
+        Cache::put('cmsv6_active_alarms_v2', $alarms, now()->addDays(7));
         $untreatedCount = count(array_filter($alarms, fn($a) => ($a['handle_status'] ?? 'Untreated') === 'Untreated'));
 
         return response()->json([
-            'result' => 0,
-            'message' => "Alarm berhasil ditandai selesai (Handled).",
+            'result'          => 0,
+            'message'         => 'Alarm berhasil ditandai selesai (Handled).',
             'untreated_count' => $untreatedCount,
-            'alarms' => $alarms,
+            'alarms'          => $alarms,
+        ]);
+    }
+
+    /**
+     * POST /api/cmsv6/alarms/record-overspeed
+     * Catat alarm speed real-time (atau langsung tandai Handled saat user klik tangani/tutup banner)
+     */
+    public function recordOverspeedAlarm(Request $request): JsonResponse
+    {
+        $alarms = Cache::get('cmsv6_active_alarms_v2', $this->getInitialCmsv6Alarms());
+        $vehicle = (string) $request->input('vehicle', 'UNKNOWN');
+        $devId = (string) $request->input('deviceId', $this->deviceId);
+        $markHandled = $request->boolean('mark_handled', true);
+
+        $newAlarm = [
+            'guid'          => 'ALM-SPD-' . time() . '-' . rand(100, 999),
+            'desc'          => (string) $request->input('desc', 'Overspeed Warning'),
+            'category'      => (string) $request->input('category', 'Hauling Safety'),
+            'type'          => 101,
+            'severity'      => (string) $request->input('severity', 'critical'),
+            'handle_status' => $markHandled ? 'Handled' : 'Untreated',
+            'handled_at'    => $markHandled ? now()->format('Y-m-d H:i:s') : null,
+            'current_state' => $markHandled ? 'Alarm End' : 'Alarming',
+            'time'          => now()->format('Y-m-d H:i:s'),
+            'location'      => (string) $request->input('location', 'Jalur Hauling'),
+            'speed'         => (int) $request->input('speed', 0),
+            'speed_limit'   => (int) $request->input('speed_limit', 40),
+            'vehicle'       => $vehicle,
+            'devIdno'       => $devId,
+            'company'       => 'Hpu',
+        ];
+
+        array_unshift($alarms, $newAlarm);
+        $alarms = $this->filterRecentAlarms($alarms);
+        Cache::put('cmsv6_active_alarms_v2', $alarms, now()->addDays(7));
+        $untreatedCount = count(array_filter($alarms, fn($a) => ($a['handle_status'] ?? 'Untreated') === 'Untreated'));
+
+        return response()->json([
+            'result'          => 0,
+            'alarm'           => $newAlarm,
+            'untreated_count' => $untreatedCount,
+            'alarms'          => $alarms,
         ]);
     }
 
@@ -514,7 +705,7 @@ class CmsV6ProxyController extends Controller
      */
     public function batchHandleAlarms(): JsonResponse
     {
-        $alarms = Cache::get('cmsv6_active_alarms', $this->getInitialCmsv6Alarms());
+        $alarms = Cache::get('cmsv6_active_alarms_v2', $this->getInitialCmsv6Alarms());
 
         foreach ($alarms as &$a) {
             $a['handle_status'] = 'Handled';
@@ -522,13 +713,14 @@ class CmsV6ProxyController extends Controller
         }
         unset($a);
 
-        Cache::put('cmsv6_active_alarms', $alarms, now()->addDays(7));
+        $alarms = $this->filterRecentAlarms($alarms);
+        Cache::put('cmsv6_active_alarms_v2', $alarms, now()->addDays(7));
 
         return response()->json([
-            'result' => 0,
-            'message' => 'Semua alarm berhasil ditandai selesai (Batch Handled).',
+            'result'          => 0,
+            'message'         => 'Semua alarm berhasil ditandai selesai (Batch Handled).',
             'untreated_count' => 0,
-            'alarms' => $alarms,
+            'alarms'          => $alarms,
         ]);
     }
 
@@ -563,14 +755,16 @@ class CmsV6ProxyController extends Controller
             'handle_status' => 'Untreated',
             'current_state' => 'Alarming',
             'time'          => now()->format('Y-m-d H:i:s'),
+            'location'      => (string) ($request->input('location') ?? 'Jalur Hauling STA 18+550'),
             'vehicle'       => $vehicle,
             'devIdno'       => $devId,
             'company'       => 'Hpu',
         ];
 
-        $alarms = Cache::get('cmsv6_active_alarms', $this->getInitialCmsv6Alarms());
+        $alarms = Cache::get('cmsv6_active_alarms_v2', $this->getInitialCmsv6Alarms());
         array_unshift($alarms, $newAlarm);
-        Cache::put('cmsv6_active_alarms', $alarms, now()->addDays(7));
+        $alarms = $this->filterRecentAlarms($alarms);
+        Cache::put('cmsv6_active_alarms_v2', $alarms, now()->addDays(7));
 
         $untreatedCount = count(array_filter($alarms, fn($a) => ($a['handle_status'] ?? 'Untreated') === 'Untreated'));
 
@@ -584,12 +778,12 @@ class CmsV6ProxyController extends Controller
     }
 
     /**
-     * Data awal 18 alarm terstandarisasi keselamatan tambang (Poin 11: DMS, ADAS, Overspeed)
+     * Data awal alarm terstandarisasi keselamatan tambang (Hari Ini H dan 1 Hari Sebelumnya H-1)
      */
     private function getInitialCmsv6Alarms(): array
     {
         $list = [];
-        $baseTime = strtotime('2026-11-24 10:30:00');
+        $baseTime = time();
 
         // 1. KATEGORI DMS (Driver Monitoring System - Keamanan & Perilaku Pengemudi di Kabin)
         $dmsAlarms = [

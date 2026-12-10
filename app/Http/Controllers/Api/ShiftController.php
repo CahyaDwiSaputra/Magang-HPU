@@ -9,6 +9,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Http\Request;
 use App\Repositories\ShiftRepo;
 use App\Models\ShiftModel;
+use App\Services\MasterFleetService;
 
 class ShiftController extends Controller
 {
@@ -50,6 +51,7 @@ class ShiftController extends Controller
                 "updated_by"=>$req['updated_by']
             ]);
         });
+        MasterFleetService::clearShiftCache();
 
         return response()->json([
             'status'=>"ok"
@@ -115,6 +117,7 @@ class ShiftController extends Controller
 
             ShiftModel::find($id)->update($data_update);
         });
+        MasterFleetService::clearShiftCache();
 
         return response()->json([
             'status'=>"ok"
@@ -144,6 +147,7 @@ class ShiftController extends Controller
         DB::transaction(function()use($req, $id){
             ShiftModel::find($id)->delete();
         });
+        MasterFleetService::clearShiftCache();
 
         return response()->json([
             'status'=>"ok"

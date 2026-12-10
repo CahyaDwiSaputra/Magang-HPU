@@ -29,9 +29,15 @@ import {
     AlertTriangle,
     Compass,
     SlidersHorizontal,
-    Bell
+    Bell,
+    Maximize2,
+    Minimize2,
+    Calendar,
+    Map as MapIcon,
+    X
 } from 'lucide-react';
 import { HPU_FLEET } from '../dashcam/index';
+import { VehicleDirectionIcon } from '@/components/vehicle-direction-icon';
 
 export type UnitOperationalStatus =
     | 'TRAVEL_ISI'
@@ -78,13 +84,27 @@ export type GpsVehicle = {
     unitCode: string;
     plateNo: string;
     deviceNo: string;
+    equipmentId?: string | null;
+    manufacturer?: string;
+    modelNumber?: string;
+    tankCapacity?: number | null;
+    equipmentCategory?: string;
+    categoryDesc?: string;
+    inMasterEquipment?: boolean;
     category: 'MAIN' | 'GENERAL';
     type: 'HD' | 'EXCA' | 'DT' | 'WT' | 'FT' | 'LT';
     model: string;
     site: 'HPA' | 'BDA';
+    siteName?: string;
+    companyName?: string;
     status: UnitOperationalStatus;
     manualStatus?: string;
     jobUnit: string;
+    dedicatedStatus?: string;
+    statusReason?: string | null;
+    submaterial?: string | null;
+    pitLocation?: string | null;
+    productivityProblem?: string | null;
     supervisor: string;
     vesselCapacity: number;
     engineOn: boolean;
@@ -94,15 +114,27 @@ export type GpsVehicle = {
     dashcam_status_label?: string;
     has_dashcam?: boolean;
     speed?: number;
+    heading?: number;
+    gpsTime?: string | null;
+    startEngineTime?: string | null;
+    stopEngineTime?: string | null;
+    engineOnMinutes?: number;
+    idlingMinutes?: number;
+    workingMinutes?: number;
+    statusUpdatedAt?: string | null;
     last_seen?: string | null;
     operator: {
         name: string;
         nik: string;
         phone: string;
+        position?: string;
+        department?: string;
+        operatorSource?: string;
         rating?: number;
         simperType: string;
         safetyScore: number;
         shift: string;
+        shiftShortLabel?: string;
     };
     telemetry: {
         speed: number;
@@ -113,6 +145,7 @@ export type GpsVehicle = {
         totalRit: number;
         loadType: MaterialType;
         startTime: string;
+        endTime?: string;
         currentStatusText: string;
         latitude: number;
         longitude: number;
@@ -138,9 +171,12 @@ const OPERATOR_POOL = [
 ];
 
 export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
-    const isExca = cv.type === 'EXCA' || cv.id.startsWith('EX') || (cv.model && cv.model.toUpperCase().includes('PC'));
+    const isExca = cv.type === 'EXCA' || cv.id.startsWith('EX') || (cv.model && cv.model.toUpperCase().includes('PC')) || (cv.equipment_id && String(cv.equipment_id).startsWith('EX'));
     const isHd = cv.type === 'HD' || cv.id.startsWith('HD') || (cv.model && (cv.model.includes('777') || cv.model.includes('785')));
-    const isMain = isExca || isHd || (cv.model && (cv.model.includes('P460') || cv.model.includes('Hauler') || cv.model.includes('RU-') || cv.type === 'DT'));
+    const eqCat = String(cv.equipment_category || '');
+    const isMain = eqCat
+        ? eqCat.toLowerCase() === 'general'
+        : (isExca || isHd || (cv.model && (cv.model.includes('P460') || cv.model.includes('Hauler') || cv.model.includes('RU-') || cv.type === 'DT')));
 
     const validStatuses: UnitOperationalStatus[] = [
         'TRAVEL_ISI', 'TRAVEL_KOSONG', 'WORKING', 'IDLING',
@@ -181,20 +217,46 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
     const rawMat = String(cv.material || (cv.id.includes('COAL') ? 'COAL' : 'OB')).toUpperCase();
     const loadType: MaterialType = (['OB', 'COAL', 'MUD', 'LIMONIT', 'SAPROLIT', 'TOP SOIL'].includes(rawMat) ? rawMat : 'OB') as MaterialType;
     const haulingStage = cv.hauling_stage || (status === 'TRAVEL_ISI' ? 'TRAVEL_ISI' : status === 'TRAVEL_KOSONG' ? 'TRAVEL_KOSONG' : status === 'IDLING' ? 'IDLING' : isExca && status === 'WORKING' ? 'LOADING' : 'IDLE');
+    const shiftInfo = cv.active_shift;
+    const shiftWindowLabel = shiftInfo?.window_label || 'Shift 1 Siang (06:00 - 18:00 WITA)';
+    const shiftShortLabel = shiftInfo?.short_label || 'Shift 1 Siang';
+    const shiftStartWita = shiftInfo?.start_time_wita || '06:00 WITA';
+    const shiftEndWita = shiftInfo?.end_time_wita || '18:00 WITA';
+
+    const masterOp = cv.master_operator;
+    const opName = masterOp?.name || op.name;
+    const opNik = masterOp?.id || op.nik;
+    const opPosition = masterOp?.position || (isExca ? 'Digger Operator' : 'Hauler Operator');
+    const opDepartment = masterOp?.dept_name || 'Operation';
 
     return {
         id: cv.id,
         unitCode: cv.id,
         plateNo: cv.plateNo || cv.id,
         deviceNo: cv.deviceNo || '',
+        equipmentId: cv.equipment_id || null,
+        manufacturer: cv.manufacturer || '',
+        modelNumber: cv.model_number || '',
+        tankCapacity: cv.tank_capacity !== undefined && cv.tank_capacity !== null ? Number(cv.tank_capacity) : null,
+        equipmentCategory: eqCat || (isMain ? 'General' : 'Support'),
+        categoryDesc: cv.category_desc || (isMain ? 'General Equipment (Produksi Utama)' : 'Support Equipment (Alat Pendukung)'),
+        inMasterEquipment: Boolean(cv.in_master_equipment),
         category: isMain ? 'MAIN' : 'GENERAL',
         type: isExca ? 'EXCA' : (isHd ? 'HD' : (cv.type || 'DT')),
         model: model,
         site: site as 'HPA' | 'BDA',
+        siteName: cv.site_name || (site === 'BDA' ? 'Batubara Duaribu Abadi' : 'Hamparan Anugrah Abadi'),
+        companyName: cv.company_name || 'Harmoni Panca Utama',
         status: status,
         manualStatus: cv.manual_status || 'AUTO',
-        jobUnit: cv.job_unit || (cv.id.includes('COAL') ? 'Coal Hauling' : 'OB Removal (TopSoil / Mud Removal)'),
-        supervisor: cv.supervisor || 'Rahmat H. (Pengawas Pit)',
+        jobUnit: cv.job_unit || '',
+        dedicatedStatus: cv.dedicated_status || '',
+        statusReason: cv.status_reason || null,
+        statusUpdatedAt: cv.status_updated_at || null,
+        submaterial: cv.submaterial || null,
+        pitLocation: cv.pit_location || null,
+        productivityProblem: cv.productivity_problem || null,
+        supervisor: cv.supervisor || '',
         vesselCapacity: Number(cv.vessel_capacity || (isHd ? 40 : 24)),
         engineOn: cv.engine_on !== undefined ? Boolean(cv.engine_on) : (speed > 0 || cv.dashcam_status === 'AVAILABLE'),
         ptoOn: Boolean(cv.pto_on || haulingStage === 'DUMPING'),
@@ -203,14 +265,25 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
         dashcam_status_label: cv.dashcam_status_label,
         has_dashcam: cv.has_dashcam,
         speed: speed,
+        heading: Number(cv.heading || 0),
+        gpsTime: cv.gps_time || cv.last_seen || null,
+        startEngineTime: cv.start_engine_time || null,
+        stopEngineTime: cv.stop_engine_time || null,
+        engineOnMinutes: Number(cv.engine_on_minutes || 0),
+        idlingMinutes: Number(cv.idling_minutes || 0),
+        workingMinutes: Number(cv.working_minutes ?? Math.max(0, Number(cv.engine_on_minutes || 0) - Number(cv.idling_minutes || 0))),
         last_seen: cv.last_seen,
         operator: {
-            name: op.name,
-            nik: op.nik,
+            name: opName,
+            nik: opNik,
             phone: op.phone,
+            position: opPosition,
+            department: opDepartment,
+            operatorSource: masterOp?.source || 'pool',
             simperType: simper,
             safetyScore: 100,
-            shift: 'Shift 1 Siang (06:00 - 18:00 WITA)'
+            shift: shiftWindowLabel,
+            shiftShortLabel,
         },
         telemetry: {
             speed: speed,
@@ -220,7 +293,8 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
             tripProgress: haulingStage === 'LOADING' ? 15 : haulingStage === 'TRAVEL_ISI' ? 50 : haulingStage === 'DUMPING' ? 75 : haulingStage === 'TRAVEL_KOSONG' ? 92 : 0,
             totalRit: 12 + (devNum % 16),
             loadType,
-            startTime: '06:00 WITA',
+            startTime: shiftStartWita,
+            endTime: shiftEndWita,
             currentStatusText: haulingStage === 'LOADING'
                 ? `Loading di Pit Front ${site} (Speed 0, Engine ON)`
                 : haulingStage === 'DUMPING'
@@ -278,10 +352,22 @@ const getStatusBadge = (status: GpsVehicle['status']) => {
 
 export default function GpsTrackingPage() {
     const [selectedSite, setSelectedSite] = useState<'ALL' | 'HPA' | 'BDA'>('ALL');
-    const [statusFilter, setStatusFilter] = useState<'ALL' | 'AVAILABLE' | 'LOST_CONNECTION' | 'NOT_AVAILABLE'>('ALL');
+    const [statusFilter, setStatusFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'WORKING' | 'STANDBY' | 'BREAKDOWN'>('ALL');
     const [typeFilter, setTypeFilter] = useState<'ALL' | 'MAIN' | 'GENERAL'>('ALL');
     const [searchQuery, setSearchQuery] = useState<string>('');
     const [selectedVehicleId, setSelectedVehicleId] = useState<string>('HPA-DT47103VV');
+    const [hasExplicitUnitSelection, setHasExplicitUnitSelection] = useState<boolean>(false);
+    const [inspectedMapUnitId, setInspectedMapUnitId] = useState<string | null>(null);
+    const [gpsTrackingUnitId, setGpsTrackingUnitId] = useState<string | null>(null);
+    const [isMapExpanded, setIsMapExpanded] = useState<boolean>(false);
+    const [checkedUnitIds, setCheckedUnitIds] = useState<string[]>([]);
+    const [bulkStatus, setBulkStatus] = useState<string>('STANDBY');
+    const [bulkReason, setBulkReason] = useState<string>('Rain');
+    const [bulkDatetime, setBulkDatetime] = useState<string>(() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    });
+    const [savingBulk, setSavingBulk] = useState<boolean>(false);
     const [mapLayer, setMapLayer] = useState<'satellite' | 'street'>('satellite');
     const [mapZoom, setMapZoom] = useState<number>(14);
     const [haulingRoutes, setHaulingRoutes] = useState<any>(null);
@@ -289,13 +375,34 @@ export default function GpsTrackingPage() {
     const [operationalPolygons, setOperationalPolygons] = useState<any>(null);
     const [showGeofences, setShowGeofences] = useState<boolean>(true);
     const [fleet, setFleet] = useState<GpsVehicle[]>(FLEET_DATA);
+    const [shiftSchedules, setShiftSchedules] = useState<Record<string, any>>({});
+    const [masterSummary, setMasterSummary] = useState<any>(null);
+    const [masterCatalog, setMasterCatalog] = useState<any>(null);
     const [analytics, setAnalytics] = useState<any>(null);
     const [showUnitConfigModal, setShowUnitConfigModal] = useState<boolean>(false);
     const [cfgStatus, setCfgStatus] = useState<string>('AUTO');
     const [cfgJob, setCfgJob] = useState<string>(JOB_UNIT_OPTIONS[0]);
+    const [cfgDedicated, setCfgDedicated] = useState<string>('Waste Removal');
+    const [cfgStatusReason, setCfgStatusReason] = useState<string>('');
     const [cfgMaterial, setCfgMaterial] = useState<MaterialType>('OB');
-    const [cfgSupervisor, setCfgSupervisor] = useState<string>('Rahmat H. (Pengawas Pit)');
+    const [cfgSubmaterial, setCfgSubmaterial] = useState<string>('');
+    const [cfgPitLocation, setCfgPitLocation] = useState<string>('');
+    const [cfgProblem, setCfgProblem] = useState<string>('');
+    const [cfgOperator, setCfgOperator] = useState<string>('');
+    const [cfgSupervisor, setCfgSupervisor] = useState<string>('Susanto (OB Production Foreman)');
     const [savingConfig, setSavingConfig] = useState<boolean>(false);
+
+    // Fetch Master Catalog lengkap PT HPU (17 tabel Master Data) sekali saat mount
+    useEffect(() => {
+        fetch('/api/dashcam/master-catalog')
+            .then(res => res.json())
+            .then(data => {
+                if (data.status === 'ok' && data.catalog) {
+                    setMasterCatalog(data.catalog);
+                }
+            })
+            .catch(() => {});
+    }, []);
 
     // Fetch Analitik Produktivitas & Match Factor (PPTX Slide 5, 6, 7 & 27)
     useEffect(() => {
@@ -315,6 +422,8 @@ export default function GpsTrackingPage() {
                 .then(res => res.json())
                 .then(data => {
                     if (data.result === 0 && Array.isArray(data.vehicles) && data.vehicles.length > 0) {
+                        if (data.shift_schedule) setShiftSchedules(data.shift_schedule);
+                        if (data.master_summary) setMasterSummary(data.master_summary);
                         const mapped = data.vehicles.map(mapCmsVehicleToGpsVehicle);
                         setFleet(mapped);
 
@@ -341,23 +450,77 @@ export default function GpsTrackingPage() {
     }, []);
 
     const statusCounts = useMemo(() => {
-        const avail = fleet.filter(v => v.dashcam_status === 'AVAILABLE').length;
-        const lost = fleet.filter(v => v.dashcam_status === 'LOST_CONNECTION').length;
-        const notAvail = fleet.filter(v => v.dashcam_status === 'NOT_AVAILABLE').length;
-        return { avail, lost, notAvail };
-    }, [fleet]);
+        const siteList = fleet.filter(v => selectedSite === 'ALL' || v.site === selectedSite);
+        const total = siteList.length;
+        const online = siteList.filter(v => v.dashcam_status === 'AVAILABLE').length;
+        const offline = total - online;
+        const working = siteList.filter(v => ['WORKING', 'TRAVEL_ISI', 'TRAVEL_KOSONG'].includes(v.status)).length;
+        const standby = siteList.filter(v => ['STANDBY', 'IDLING', 'PARKED', 'ISOMA', 'CHANGE_SHIFT'].includes(v.status)).length;
+        const breakdown = siteList.filter(v => ['BREAKDOWN', 'MAINTENANCE'].includes(v.status)).length;
+        return { total, online, offline, working, standby, breakdown };
+    }, [fleet, selectedSite]);
 
-    // Ambil data unit aktif yang dipilih
+    const handleToggleCheckUnit = (id: string) => {
+        setCheckedUnitIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+    };
+
+    const handleApplyBulkStatus = async () => {
+        if (checkedUnitIds.length === 0) return;
+        setSavingBulk(true);
+        try {
+            const res = await fetch('/api/dashcam/unit-status-bulk', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: JSON.stringify({
+                    unit_ids: checkedUnitIds,
+                    manual_status: bulkStatus,
+                    status_reason: bulkReason,
+                    effective_at: bulkDatetime.replace('T', ' '),
+                }),
+            });
+            const data = await res.json();
+            if (data.status === 'ok') {
+                setFleet(prev => prev.map(u => checkedUnitIds.includes(u.id) ? {
+                    ...u,
+                    status: bulkStatus as UnitOperationalStatus,
+                    manualStatus: bulkStatus,
+                    statusReason: bulkReason || null,
+                    statusUpdatedAt: bulkDatetime.replace('T', ' '),
+                } : u));
+                setCheckedUnitIds([]);
+            }
+        } finally {
+            setSavingBulk(false);
+        }
+    };
+
+    // Ambil data unit aktif yang dipilih & jadwal shift dari msshift
     const selectedUnit = useMemo(() => {
         return fleet.find(u => u.id === selectedVehicleId) || fleet[0];
     }, [fleet, selectedVehicleId]);
+
+    const activeShift = useMemo(() => {
+        const siteKey = selectedUnit?.site || (selectedSite === 'ALL' ? 'HPA' : selectedSite);
+        return shiftSchedules[siteKey] || shiftSchedules['HPA'] || analytics?.active_shift || {
+            short_label: selectedUnit?.operator?.shiftShortLabel || 'Shift 1 Siang',
+            window_label: selectedUnit?.operator?.shift || 'Shift 1 Siang (06:00 - 18:00 WITA)',
+            start_time_wita: selectedUnit?.telemetry?.startTime || '06:00 WITA',
+            end_time_wita: selectedUnit?.telemetry?.endTime || '18:00 WITA',
+        };
+    }, [shiftSchedules, selectedUnit, selectedSite, analytics]);
 
     useEffect(() => {
         if (selectedUnit) {
             setCfgStatus(selectedUnit.manualStatus || 'AUTO');
             setCfgJob(selectedUnit.jobUnit || JOB_UNIT_OPTIONS[0]);
+            setCfgDedicated(selectedUnit.dedicatedStatus || 'Waste Removal');
+            setCfgStatusReason(selectedUnit.statusReason || '');
             setCfgMaterial(selectedUnit.telemetry.loadType || 'OB');
-            setCfgSupervisor(selectedUnit.supervisor || 'Rahmat H. (Pengawas Pit)');
+            setCfgSubmaterial(selectedUnit.submaterial || '');
+            setCfgPitLocation(selectedUnit.pitLocation || '');
+            setCfgProblem(selectedUnit.productivityProblem || '');
+            setCfgOperator(selectedUnit.operator.name || '');
+            setCfgSupervisor(selectedUnit.supervisor || 'Susanto (OB Production Foreman)');
         }
     }, [selectedUnit?.id]);
 
@@ -374,7 +537,13 @@ export default function GpsTrackingPage() {
                     device_no: selectedUnit.deviceNo,
                     manual_status: cfgStatus,
                     job_unit: cfgJob,
+                    dedicated_status: cfgDedicated,
+                    status_reason: cfgStatusReason,
                     material: cfgMaterial,
+                    submaterial: cfgSubmaterial,
+                    pit_location: cfgPitLocation,
+                    productivity_problem: cfgProblem,
+                    operator_name: cfgOperator,
                     supervisor: cfgSupervisor,
                 }),
             });
@@ -388,6 +557,12 @@ export default function GpsTrackingPage() {
                         status: nextStatus,
                         manualStatus: cfgStatus,
                         jobUnit: cfgJob,
+                        dedicatedStatus: cfgDedicated,
+                        statusReason: cfgStatusReason || null,
+                        submaterial: cfgSubmaterial || null,
+                        pitLocation: cfgPitLocation || null,
+                        productivityProblem: cfgProblem || null,
+                        operator: { ...u.operator, name: cfgOperator || u.operator.name },
                         supervisor: cfgSupervisor,
                         telemetry: { ...u.telemetry, loadType: cfgMaterial },
                     };
@@ -443,6 +618,16 @@ export default function GpsTrackingPage() {
                 detail: `Kapasitas standar ${selectedUnit?.vesselCapacity || 24} BCM • Deteksi underload/overload aktif.`,
             });
         }
+        const unitsWithProblem = siteUnits.filter(u => Boolean(u.productivityProblem));
+        unitsWithProblem.forEach(u => {
+            alerts.push({
+                id: `alert-problem-${u.id}`,
+                type: 'PRODUCTIVITY_PROBLEM',
+                severity: 'rose',
+                title: `Kendala Produktivitas • ${u.unitCode}`,
+                detail: u.productivityProblem || '',
+            });
+        });
         return alerts;
     }, [fleet, selectedSite, analytics, selectedUnit]);
 
@@ -510,11 +695,15 @@ export default function GpsTrackingPage() {
         }
     }, [selectedSite, fleet]);
 
-    // Filter armada berdasarkan Site, Status Ketersediaan, Tipe, dan Query Pencarian
+    // Filter armada berdasarkan Site, Status Operasional/Online, Tipe, dan Query Pencarian
     const filteredFleet = useMemo(() => {
         return fleet.filter(unit => {
             if (selectedSite !== 'ALL' && unit.site !== selectedSite) return false;
-            if (statusFilter !== 'ALL' && unit.dashcam_status !== statusFilter) return false;
+            if (statusFilter === 'ONLINE' && unit.dashcam_status !== 'AVAILABLE') return false;
+            if (statusFilter === 'OFFLINE' && unit.dashcam_status === 'AVAILABLE') return false;
+            if (statusFilter === 'WORKING' && !['WORKING', 'TRAVEL_ISI', 'TRAVEL_KOSONG'].includes(unit.status)) return false;
+            if (statusFilter === 'STANDBY' && !['STANDBY', 'IDLING', 'PARKED', 'ISOMA', 'CHANGE_SHIFT'].includes(unit.status)) return false;
+            if (statusFilter === 'BREAKDOWN' && !['BREAKDOWN', 'MAINTENANCE'].includes(unit.status)) return false;
             if (typeFilter !== 'ALL' && unit.category !== typeFilter) return false;
             if (searchQuery.trim()) {
                 const q = searchQuery.toLowerCase();
@@ -527,6 +716,30 @@ export default function GpsTrackingPage() {
             return true;
         });
     }, [fleet, selectedSite, statusFilter, typeFilter, searchQuery]);
+
+    // Agregasi Dashboard KPI: default SEMUA armada (site aktif); jika user memilih unit -> performa unit tersebut
+    const kpiSummary = useMemo(() => {
+        const scoped = hasExplicitUnitSelection && selectedUnit
+            ? [selectedUnit]
+            : fleet.filter(u => selectedSite === 'ALL' || u.site === selectedSite);
+        const totalRit = hasExplicitUnitSelection && selectedUnit
+            ? (selectedUnit.telemetry.totalRit || 0)
+            : (analytics?.ritasi_plan_vs_actual?.actual ?? scoped.reduce((acc, u) => acc + (u.telemetry.totalRit || 0), 0));
+        const avgCycle = hasExplicitUnitSelection && selectedUnit
+            ? selectedUnit.telemetry.cycleTimeMinutes
+            : (analytics?.cycle_time?.total_minutes ?? Math.round((scoped.reduce((a, u) => a + (u.telemetry.cycleTimeMinutes || 20), 0) / Math.max(1, scoped.length)) * 10) / 10);
+        const avgDist = hasExplicitUnitSelection && selectedUnit ? 8.4 : 8.4;
+        const movingUnits = scoped.filter(u => (u.telemetry.speed || 0) > 0);
+        const avgSpeed = movingUnits.length > 0
+            ? Math.round(movingUnits.reduce((a, u) => a + u.telemetry.speed, 0) / movingUnits.length)
+            : (hasExplicitUnitSelection && selectedUnit ? selectedUnit.telemetry.speed : 0);
+        // Rumus Jam Kerja = total engine on - idling
+        const totalEngineOnMin = scoped.reduce((a, u) => a + (u.engineOnMinutes || 0), 0);
+        const totalIdlingMin = scoped.reduce((a, u) => a + (u.idlingMinutes || 0), 0);
+        const workingMin = Math.max(0, Math.round((totalEngineOnMin - totalIdlingMin) / (hasExplicitUnitSelection ? 1 : Math.max(1, scoped.filter(u => (u.engineOnMinutes || 0) > 0).length || 1))));
+        const workHoursStr = `${String(Math.floor(workingMin / 60)).padStart(2, '0')}j ${String(workingMin % 60).padStart(2, '0')}m`;
+        return { totalRit, avgCycle, avgDist, avgSpeed, workHoursStr, workingMin };
+    }, [hasExplicitUnitSelection, selectedUnit, fleet, selectedSite, analytics]);
 
     const mainUnits = useMemo(() => filteredFleet.filter(u => u.category === 'MAIN'), [filteredFleet]);
     const generalUnits = useMemo(() => filteredFleet.filter(u => u.category === 'GENERAL'), [filteredFleet]);
@@ -563,7 +776,7 @@ export default function GpsTrackingPage() {
                                 </span>
                             </div>
                             <p className="text-xs text-slate-500 font-medium">
-                                Pemantauan spasial pergerakan armada, estimasi siklus ritasi, dan koridor hauling 94.5 KM PT Harmoni Panca Utama
+                                Pemantauan siklus, status, dan performance produksi armada - {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })} • {activeShift.window_label || `${activeShift.short_label} : ${activeShift.start_time_wita} - ${activeShift.end_time_wita}`}
                             </p>
                         </div>
                     </div>
@@ -577,7 +790,7 @@ export default function GpsTrackingPage() {
                             </span>
                             <select
                                 value={selectedSite}
-                                onChange={(e) => setSelectedSite(e.target.value)}
+                                onChange={(e) => setSelectedSite(e.target.value as 'ALL' | 'HPA' | 'BDA')}
                                 className="bg-white border border-slate-200 text-xs font-bold text-slate-800 rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer shadow-xs min-w-[210px]"
                                 title="Pilih Site Konsesi Tambang PT HPU"
                             >
@@ -632,63 +845,100 @@ export default function GpsTrackingPage() {
                                 )}
                             </div>
 
-                            {/* Status Ketersediaan / Dashcam Readiness Filters (Persis Dashcam!) */}
-                            <div className="grid grid-cols-2 gap-1 text-[10px] font-bold">
-                                <button
-                                    type="button"
-                                    onClick={() => setStatusFilter('ALL')}
-                                    className={`py-1 px-2 rounded-lg text-center transition cursor-pointer flex items-center justify-between border ${
-                                        statusFilter === 'ALL'
-                                            ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                                    }`}
+                            {/* Dropdown Filter Status (Online / Semua / Offline / dll) */}
+                            <div className="flex items-center gap-2">
+                                <select
+                                    value={statusFilter}
+                                    onChange={e => setStatusFilter(e.target.value as any)}
+                                    className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 cursor-pointer"
+                                    title="Filter status armada"
                                 >
-                                    <span>Semua Unit</span>
-                                    <span className="font-mono">{fleet.length}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setStatusFilter('AVAILABLE')}
-                                    className={`py-1 px-1.5 rounded-lg text-center transition cursor-pointer flex items-center justify-between border ${
-                                        statusFilter === 'AVAILABLE'
-                                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                                            : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                                    }`}
-                                >
-                                    <span className="flex items-center gap-1">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                        Live Siap
-                                    </span>
-                                    <span className="font-mono">{statusCounts.avail}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setStatusFilter('LOST_CONNECTION')}
-                                    className={`py-1 px-1.5 rounded-lg text-center transition cursor-pointer flex items-center justify-between border ${
-                                        statusFilter === 'LOST_CONNECTION'
-                                            ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                                            : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                                    }`}
-                                >
-                                    <span className="flex items-center gap-1">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                                        Lost Conn
-                                    </span>
-                                    <span className="font-mono">{statusCounts.lost}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setStatusFilter('NOT_AVAILABLE')}
-                                    className={`py-1 px-1.5 rounded-lg text-center transition cursor-pointer flex items-center justify-between border ${
-                                        statusFilter === 'NOT_AVAILABLE'
-                                            ? 'bg-slate-600 text-white border-slate-600 shadow-xs'
-                                            : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
-                                    }`}
-                                >
-                                    <span>Non-Dashcam</span>
-                                    <span className="font-mono">{statusCounts.notAvail}</span>
-                                </button>
+                                    <option value="ALL">Semua ({statusCounts.total})</option>
+                                    <option value="ONLINE">Online ({statusCounts.online})</option>
+                                    <option value="OFFLINE">Offline ({statusCounts.offline})</option>
+                                    <option value="WORKING">Working ({statusCounts.working})</option>
+                                    <option value="STANDBY">Standby ({statusCounts.standby})</option>
+                                    <option value="BREAKDOWN">Breakdown ({statusCounts.breakdown})</option>
+                                </select>
+                                <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 cursor-pointer bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 shrink-0">
+                                    <input
+                                        type="checkbox"
+                                        checked={filteredFleet.length > 0 && checkedUnitIds.length === filteredFleet.length}
+                                        onChange={e => setCheckedUnitIds(e.target.checked ? filteredFleet.map(u => u.id) : [])}
+                                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    />
+                                    <span>Pilih</span>
+                                </label>
                             </div>
+
+                            {/* Bulk Action Toolbar saat >= 1 unit dicentang */}
+                            {checkedUnitIds.length > 0 && (
+                                <div className="bg-blue-50/90 border border-blue-200 rounded-xl p-2.5 space-y-2 text-xs">
+                                    <div className="flex items-center justify-between">
+                                        <span className="font-bold text-blue-900 text-[11px]">
+                                            Ubah Status Serentak ({checkedUnitIds.length} Unit)
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setCheckedUnitIds([])}
+                                            className="text-[10px] font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                                        >
+                                            Batal
+                                        </button>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                        <select
+                                            value={bulkStatus}
+                                            onChange={e => setBulkStatus(e.target.value)}
+                                            className="bg-white border border-blue-200 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-800"
+                                        >
+                                            <option value="WORKING">Working</option>
+                                            <option value="STANDBY">Standby</option>
+                                            <option value="BREAKDOWN">Breakdown</option>
+                                            <option value="MAINTENANCE">Maintenance</option>
+                                            <option value="IDLING">Idling</option>
+                                            <option value="PARKED">Parked</option>
+                                            <option value="ISOMA">ISOMA</option>
+                                            <option value="REFUELING">Refueling</option>
+                                            <option value="CHANGE_SHIFT">Change Shift</option>
+                                        </select>
+                                        <input
+                                            type="text"
+                                            list="bulk-reason-options"
+                                            value={bulkReason}
+                                            onChange={e => setBulkReason(e.target.value)}
+                                            placeholder="Alasan (Rain/Accident...)"
+                                            className="bg-white border border-blue-200 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-800"
+                                        />
+                                        <datalist id="bulk-reason-options">
+                                            <option value="Rain" />
+                                            <option value="Accident" />
+                                            <option value="Slippery" />
+                                            <option value="Queue Loading" />
+                                            <option value="Scheduled Service" />
+                                            {(masterCatalog?.status_item_categories || []).map((ic: any) => (
+                                                <option key={`bulk-${ic.id}`} value={ic.name} />
+                                            ))}
+                                        </datalist>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                        <input
+                                            type="datetime-local"
+                                            value={bulkDatetime}
+                                            onChange={e => setBulkDatetime(e.target.value)}
+                                            className="flex-1 bg-white border border-blue-200 rounded-lg px-2 py-1 text-[10px] font-mono text-slate-800"
+                                        />
+                                        <button
+                                            type="button"
+                                            disabled={savingBulk}
+                                            onClick={handleApplyBulkStatus}
+                                            className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50 shrink-0"
+                                        >
+                                            {savingBulk ? 'Menyimpan...' : 'Terapkan'}
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
 
                             {/* Type Filter Tabs */}
                             <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-[11px] font-medium">
@@ -727,8 +977,8 @@ export default function GpsTrackingPage() {
                                 </button>
                             </div>
 
-                            {/* Equipment List (Sama Persis dengan Dashcam) */}
-                            <div className="space-y-1.5 max-h-[500px] overflow-y-auto pr-1">
+                            {/* Equipment List with Checkbox & GPS Tracking Icon */}
+                            <div className="space-y-1.5 max-h-[520px] overflow-y-auto pr-1">
                                 {filteredFleet.length === 0 ? (
                                     <div className="p-4 text-center text-xs text-gray-400">
                                         Tidak ada unit armada yang cocok dengan filter pencarian.
@@ -737,53 +987,100 @@ export default function GpsTrackingPage() {
                                     filteredFleet.map(unit => {
                                         const badge = getStatusBadge(unit.status);
                                         const isSelected = unit.id === selectedVehicleId;
+                                        const isChecked = checkedUnitIds.includes(unit.id);
+                                        const showGpsTime = gpsTrackingUnitId === unit.id;
                                         return (
                                             <div
                                                 key={unit.id}
-                                                onClick={() => setSelectedVehicleId(unit.id)}
-                                                className={`p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                                                onClick={() => {
+                                                    setSelectedVehicleId(unit.id);
+                                                    setHasExplicitUnitSelection(true);
+                                                }}
+                                                className={`p-2 rounded-xl border transition-all cursor-pointer space-y-1 ${
                                                     isSelected
                                                         ? 'bg-blue-50/90 border-blue-400 shadow-xs ring-1 ring-blue-400'
                                                         : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100 hover:border-slate-300'
                                                 }`}
                                             >
-                                                <div className="flex items-center gap-2.5 min-w-0">
-                                                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                                                        isSelected ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
-                                                    }`}>
-                                                        {unit.type === 'EXCA' ? (
-                                                            <Activity className="w-4 h-4" />
-                                                        ) : (
-                                                            <Truck className="w-4 h-4" />
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={isChecked}
+                                                            onClick={e => e.stopPropagation()}
+                                                            onChange={() => handleToggleCheckUnit(unit.id)}
+                                                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                                                            title="Centang untuk ubah status serentak"
+                                                        />
+                                                        <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                                            isSelected ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-600'
+                                                        }`}>
+                                                            {unit.type === 'EXCA' ? (
+                                                                <Activity className="w-3.5 h-3.5" />
+                                                            ) : (
+                                                                <Truck className="w-3.5 h-3.5" />
+                                                            )}
+                                                        </div>
+                                                        <div className="min-w-0">
+                                                            <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1">
+                                                                <span>{unit.plateNo}</span>
+                                                                {unit.site && (
+                                                                    <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 text-slate-600 font-mono font-semibold">
+                                                                        {unit.site}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <div className="text-[10px] text-slate-500 truncate flex items-center gap-1 mt-0.5 font-mono">
+                                                                <span>
+                                                                    {unit.deviceNo?.startsWith('NO-DEV-')
+                                                                        ? `${unit.manufacturer ? unit.manufacturer + ' ' : ''}${unit.modelNumber || unit.equipmentCategory || 'Master'}`
+                                                                        : `Dev: ${unit.deviceNo}`}
+                                                                </span>
+                                                                {unit.telemetry.speed > 0 && (
+                                                                    <span className="text-blue-600 font-bold">• {unit.telemetry.speed} km/j</span>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    <div className="flex items-center gap-1 shrink-0">
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setSelectedVehicleId(unit.id);
+                                                                setHasExplicitUnitSelection(true);
+                                                                setInspectedMapUnitId(unit.id);
+                                                                setMapCenter([unit.telemetry.latitude, unit.telemetry.longitude]);
+                                                                setMapZoom(16);
+                                                                setGpsTrackingUnitId(prev => prev === unit.id ? null : unit.id);
+                                                            }}
+                                                            className={`p-1 rounded-md border transition cursor-pointer ${
+                                                                showGpsTime
+                                                                    ? 'bg-blue-600 text-white border-blue-600'
+                                                                    : 'bg-white text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-600'
+                                                            }`}
+                                                            title={`GPS Tracking: ${unit.gpsTime || unit.last_seen || 'Belum ada sinyal GPS'}`}
+                                                        >
+                                                            <Navigation className="w-3 h-3" />
+                                                        </button>
+                                                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase tracking-wider shrink-0 ${badge.bg}`}>
+                                                            {badge.label}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                {(showGpsTime || unit.gpsTime || unit.statusReason) && (
+                                                    <div className="pl-6 flex flex-wrap items-center justify-between gap-1 text-[9px] text-slate-500 font-mono">
+                                                        <span>
+                                                            GPS: {unit.gpsTime ? unit.gpsTime.split('.')[0] : '-'}
+                                                        </span>
+                                                        {unit.statusReason && (
+                                                            <span className="text-amber-700 font-sans font-bold">
+                                                                • {unit.statusReason}{unit.statusUpdatedAt ? ` (${unit.statusUpdatedAt})` : ''}
+                                                            </span>
                                                         )}
                                                     </div>
-                                                    <div className="min-w-0">
-                                                        <div className="text-xs font-bold text-slate-900 truncate flex items-center gap-1.5">
-                                                            <span>{unit.plateNo}</span>
-                                                            {unit.site && (
-                                                                <span className="text-[9px] px-1 py-0.2 rounded bg-slate-100 text-slate-600 font-mono font-semibold">
-                                                                    {unit.site}
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                        <div className="text-[10px] text-slate-500 truncate flex items-center gap-1 mt-0.5 font-mono">
-                                                            <span>Dev: {unit.deviceNo}</span>
-                                                            {unit.telemetry.speed > 0 && (
-                                                                <span className="text-blue-600 font-bold">• {unit.telemetry.speed} km/j</span>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                </div>
-
-                                                <div className="flex items-center gap-1.5 shrink-0">
-                                                    <span className={`w-2.5 h-2.5 rounded-full ${
-                                                        unit.dashcam_status === 'AVAILABLE' ? 'bg-emerald-500 shadow-xs animate-pulse' :
-                                                        unit.dashcam_status === 'LOST_CONNECTION' ? 'bg-rose-500' : 'bg-slate-300'
-                                                    }`} title={unit.dashcam_status_label || badge.label}></span>
-                                                    <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider shrink-0 flex items-center gap-1 ${badge.bg}`}>
-                                                        {badge.label}
-                                                    </span>
-                                                </div>
+                                                )}
                                             </div>
                                         );
                                     })
@@ -794,22 +1091,23 @@ export default function GpsTrackingPage() {
 
                     {/* ── RIGHT COLUMN: MAP, OPERATOR DETAIL, CURRENT TRIP & TELEMETRI ── */}
                     <div className="lg:col-span-8 xl:col-span-9 space-y-4">
-                        {/* Row 1: Interactive Hauling Tracking Map - Peta Diperbesar (Permintaan Pembimbing) */}
-                        <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs p-4 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
+                        {/* Row 1: Interactive Hauling Tracking Map */}
+                        <div className={`bg-white border border-slate-200/90 rounded-2xl shadow-xs p-4 space-y-3 transition-all ${
+                            isMapExpanded ? 'fixed inset-4 z-50 flex flex-col shadow-2xl' : ''
+                        }`}>
+                            <div className="flex flex-wrap items-center justify-between gap-2.5">
                                 <div className="flex items-center gap-2">
                                     <MapPin className="w-4 h-4 text-blue-600" />
                                     <span className="text-xs font-bold text-slate-800 tracking-wider uppercase">
-                                        PETA MONITORING KORIDOR HAULING & ARMADA (LIVE TRACKING)
+                                        PETA MONITORING LOKASI DAN RUTE (LIVE TRACKING)
                                     </span>
                                     <span className="text-[11px] font-mono text-slate-500 font-bold bg-slate-100 px-2 py-0.5 rounded">
                                         [{mapCenter[0].toFixed(6)}, {mapCenter[1].toFixed(6)}]
                                     </span>
                                 </div>
 
-                                {/* Map Controls */}
+                                {/* Map Controls (Icon-only Layer Switcher & Expand Map) */}
                                 <div className="flex flex-wrap items-center gap-2">
-                                    {/* Toggle Layer Geofence Tambang (Permintaan Pak Taufiq: Semua Geofence Ditampilkan) */}
                                     <button
                                         type="button"
                                         onClick={() => setShowGeofences(!showGeofences)}
@@ -821,27 +1119,29 @@ export default function GpsTrackingPage() {
                                         title="Tampilkan / Sembunyikan Poligon & Titik Geofence Tambang"
                                     >
                                         <Layers className="w-3.5 h-3.5" />
-                                        <span>Geofence ({operationalGeofences.length} Zona)</span>
+                                        <span>Geofence ({operationalGeofences.length})</span>
                                     </button>
 
-                                    <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs font-bold">
+                                    <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
                                         <button
                                             type="button"
                                             onClick={() => setMapLayer('satellite')}
-                                            className={`px-2.5 py-1 rounded transition-all cursor-pointer ${
-                                                mapLayer === 'satellite' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                                            className={`p-1.5 rounded transition-all cursor-pointer ${
+                                                mapLayer === 'satellite' ? 'bg-white text-amber-600 shadow-xs' : 'text-slate-500 hover:text-slate-900'
                                             }`}
+                                            title="Citra Satelit Google Earth"
                                         >
-                                            Satelit Google Earth
+                                            <Compass className="w-4 h-4" />
                                         </button>
                                         <button
                                             type="button"
                                             onClick={() => setMapLayer('street')}
-                                            className={`px-2.5 py-1 rounded transition-all cursor-pointer ${
-                                                mapLayer === 'street' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                                            className={`p-1.5 rounded transition-all cursor-pointer ${
+                                                mapLayer === 'street' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-500 hover:text-slate-900'
                                             }`}
+                                            title="Peta Jalan"
                                         >
-                                            Peta Jalan
+                                            <MapIcon className="w-4 h-4" />
                                         </button>
                                     </div>
 
@@ -849,7 +1149,7 @@ export default function GpsTrackingPage() {
                                         <button
                                             type="button"
                                             onClick={() => setMapZoom(z => Math.min(z + 1, 18))}
-                                            className="p-1 text-slate-700 hover:bg-white rounded transition-colors"
+                                            className="p-1 text-slate-700 hover:bg-white rounded transition-colors cursor-pointer"
                                             title="Zoom In"
                                         >
                                             <ZoomIn className="w-4 h-4" />
@@ -857,7 +1157,7 @@ export default function GpsTrackingPage() {
                                         <button
                                             type="button"
                                             onClick={() => setMapZoom(z => Math.max(z - 1, 8))}
-                                            className="p-1 text-slate-700 hover:bg-white rounded transition-colors"
+                                            className="p-1 text-slate-700 hover:bg-white rounded transition-colors cursor-pointer"
                                             title="Zoom Out"
                                         >
                                             <ZoomOut className="w-4 h-4" />
@@ -865,25 +1165,60 @@ export default function GpsTrackingPage() {
                                         <button
                                             type="button"
                                             onClick={() => setMapCenter([selectedUnit.telemetry.latitude, selectedUnit.telemetry.longitude])}
-                                            className="p-1 text-blue-600 hover:bg-white rounded transition-colors"
+                                            className="p-1 text-blue-600 hover:bg-white rounded transition-colors cursor-pointer"
                                             title="Pusatkan ke Armada Terpilih"
                                         >
                                             <Crosshair className="w-4 h-4" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setIsMapExpanded(v => !v)}
+                                            className="p-1 text-slate-700 hover:bg-white rounded transition-colors cursor-pointer"
+                                            title={isMapExpanded ? 'Perkecil Peta' : 'Perbesar Peta'}
+                                        >
+                                            {isMapExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                                         </button>
                                     </div>
                                 </div>
                             </div>
 
+                            {/* 6 Status Summary Boxes di Atas Peta */}
+                            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-xs font-bold">
+                                {[
+                                    { key: 'ALL', label: 'Semua', count: statusCounts.total, active: 'bg-slate-900 text-white border-slate-900', idle: 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-slate-100' },
+                                    { key: 'ONLINE', label: 'Online', count: statusCounts.online, active: 'bg-emerald-600 text-white border-emerald-600', idle: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100' },
+                                    { key: 'OFFLINE', label: 'Offline', count: statusCounts.offline, active: 'bg-slate-600 text-white border-slate-600', idle: 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200' },
+                                    { key: 'WORKING', label: 'Working', count: statusCounts.working, active: 'bg-blue-600 text-white border-blue-600', idle: 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100' },
+                                    { key: 'STANDBY', label: 'Standby', count: statusCounts.standby, active: 'bg-amber-500 text-white border-amber-500', idle: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100' },
+                                    { key: 'BREAKDOWN', label: 'Breakdown', count: statusCounts.breakdown, active: 'bg-rose-600 text-white border-rose-600', idle: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100' },
+                                ].map(item => (
+                                    <button
+                                        key={item.key}
+                                        type="button"
+                                        onClick={() => setStatusFilter(item.key as any)}
+                                        className={`px-2.5 py-1.5 rounded-xl border transition cursor-pointer flex items-center justify-between ${
+                                            statusFilter === item.key ? item.active : item.idle
+                                        }`}
+                                    >
+                                        <span>{item.label}</span>
+                                        <span className="font-mono">{item.count}</span>
+                                    </button>
+                                ))}
+                            </div>
+
                             {/* Canvas Map Container */}
-                            <div className="w-full h-[520px] rounded-xl overflow-hidden border border-slate-200 relative bg-slate-900">
+                            <div className={`w-full rounded-xl overflow-hidden border border-slate-200 relative bg-slate-900 ${
+                                isMapExpanded ? 'flex-1 min-h-[400px]' : 'h-[520px]'
+                            }`}>
                                 <Map
-                                    height={520}
+                                    height={isMapExpanded ? 780 : 520}
                                     center={mapCenter}
                                     zoom={mapZoom}
                                     onBoundsChanged={({ center, zoom }) => {
                                         setMapCenter(center);
                                         setMapZoom(zoom);
                                     }}
+                                    onClick={() => setInspectedMapUnitId(null)}
                                     provider={mapTileProvider}
                                 >
                                     {/* Polyline Rute Hauling Tambang */}
@@ -975,36 +1310,96 @@ export default function GpsTrackingPage() {
                                         );
                                     })}
 
-                                    {/* Plot Posisi Seluruh Armada Aktif */}
+                                    {/* Plot Posisi Seluruh Armada Aktif: Gambar Vehicle Berarah + Munculkan Kode & Speed Hanya Saat Diklik */}
                                     {filteredFleet.map(unit => {
                                         const isSelected = unit.id === selectedVehicleId;
-                                        const badge = getStatusBadge(unit.status);
+                                        const isInspected = inspectedMapUnitId === unit.id;
+                                        const dotHex = unit.dashcam_status === 'AVAILABLE' ? '#10B981' : unit.dashcam_status === 'LOST_CONNECTION' ? '#F43F5E' : '#64748B';
                                         return (
                                             <Overlay
                                                 key={`marker-${unit.id}`}
                                                 anchor={[unit.telemetry.latitude, unit.telemetry.longitude]}
-                                                offset={[45, 20]}
+                                                offset={[17, 17]}
                                             >
                                                 <div
-                                                    onClick={() => setSelectedVehicleId(unit.id)}
-                                                    className={`cursor-pointer transition-all transform hover:scale-110 flex items-center gap-1 px-2 py-1 rounded-full shadow-lg border text-xs font-bold ${
-                                                        isSelected
-                                                            ? 'bg-blue-600 text-white border-white ring-2 ring-blue-400'
-                                                            : 'bg-white text-slate-800 border-slate-300'
-                                                    }`}
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setSelectedVehicleId(unit.id);
+                                                        setHasExplicitUnitSelection(true);
+                                                        setInspectedMapUnitId(prev => prev === unit.id ? null : unit.id);
+                                                    }}
+                                                    className="relative cursor-pointer group flex flex-col items-center"
+                                                    title="Klik gambar kendaraan untuk melihat kode unit & speed"
                                                 >
-                                                    <span className={`w-2 h-2 rounded-full ${badge.dot}`}></span>
-                                                    <span className="font-mono">{unit.unitCode}</span>
-                                                    {isSelected && (
-                                                        <span className="text-[9px] bg-white text-blue-700 px-1 rounded font-sans">
-                                                            {unit.telemetry.speed} km/j
-                                                        </span>
+                                                    <VehicleDirectionIcon
+                                                        heading={unit.heading || 0}
+                                                        type={unit.type}
+                                                        isSelected={isSelected || isInspected}
+                                                        dotColor={isSelected || isInspected ? '#2563EB' : dotHex}
+                                                    />
+                                                    {isInspected && (
+                                                        <div className="absolute bottom-full mb-1.5 whitespace-nowrap bg-blue-600 text-white border border-white rounded-full px-2.5 py-0.5 shadow-lg text-[11px] font-bold flex items-center gap-1.5 z-30">
+                                                            <span className="font-mono">{unit.unitCode}</span>
+                                                            <span className="bg-white text-blue-700 px-1.5 py-0.2 rounded text-[10px] font-mono">
+                                                                {unit.telemetry.speed} km/j
+                                                            </span>
+                                                        </div>
                                                     )}
                                                 </div>
                                             </Overlay>
                                         );
                                     })}
                                 </Map>
+                            </div>
+                        </div>
+
+                        {/* 5 KPI Summary Strip (Semua Armada secara default; atau Unit Terpilih jika diklik) */}
+                        <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs p-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <span className="font-bold text-slate-600 uppercase tracking-wider">
+                                    Performa Dashboard:{' '}
+                                    <span className="text-blue-700">
+                                        {hasExplicitUnitSelection ? selectedUnit.plateNo : `Semua Armada (${selectedSite === 'ALL' ? 'ALL HPU' : selectedSite})`}
+                                    </span>
+                                </span>
+                                {hasExplicitUnitSelection && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setHasExplicitUnitSelection(false)}
+                                        className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                                    >
+                                        Tampilkan Semua Armada
+                                    </button>
+                                )}
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                                <div className="bg-sky-50/80 border border-sky-200/70 rounded-xl p-3">
+                                    <div className="text-[10px] font-bold text-slate-500 uppercase">RITASI</div>
+                                    <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.totalRit} <span className="text-xs font-bold text-slate-500">Ritasi</span></div>
+                                    <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">{activeShift.short_label}</div>
+                                </div>
+                                <div className="bg-amber-50/80 border border-amber-200/70 rounded-xl p-3">
+                                    <div className="text-[10px] font-bold text-slate-500 uppercase">CYCLE TIME</div>
+                                    <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.avgCycle} <span className="text-xs font-bold text-slate-500">menit</span></div>
+                                    <div className="text-[10px] text-amber-800 font-semibold mt-0.5">Target: 24 menit</div>
+                                </div>
+                                <div className="bg-teal-50/80 border border-teal-200/70 rounded-xl p-3">
+                                    <div className="text-[10px] font-bold text-slate-500 uppercase">JARAK RATA-RATA</div>
+                                    <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.avgDist} <span className="text-xs font-bold text-slate-500">km</span></div>
+                                    <div className="text-[10px] text-slate-500 font-semibold mt-0.5">per Ritasi • {activeShift.short_label}</div>
+                                </div>
+                                <div className="bg-indigo-50/80 border border-indigo-200/70 rounded-xl p-3">
+                                    <div className="text-[10px] font-bold text-slate-500 uppercase">KECEPATAN RATA-RATA</div>
+                                    <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.avgSpeed} <span className="text-xs font-bold text-slate-500">km/jam</span></div>
+                                    <div className="text-[10px] text-indigo-700 font-semibold mt-0.5">Batas Aman: {selectedSite === 'BDA' ? 50 : 60} km/jam</div>
+                                </div>
+                                <div className="bg-yellow-50/80 border border-yellow-200/80 rounded-xl p-3">
+                                    <div className="text-[10px] font-bold text-slate-500 uppercase">JAM KERJA</div>
+                                    <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.workHoursStr}</div>
+                                    <div className="text-[10px] text-emerald-700 font-semibold mt-0.5" title="Rumus: Total Engine On - Idling">
+                                        Total Engine On - Idling
+                                    </div>
+                                </div>
                             </div>
                         </div>
 
@@ -1018,20 +1413,6 @@ export default function GpsTrackingPage() {
                                             <User className="w-3.5 h-3.5 text-blue-600" />
                                             OPERATOR & KONFIGURASI UNIT
                                         </span>
-                                        <div className="flex items-center gap-1.5">
-                                            <button
-                                                type="button"
-                                                onClick={() => setShowUnitConfigModal(true)}
-                                                className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 flex items-center gap-1 cursor-pointer transition"
-                                                title="Konfigurasi Status, Job Unit, Material & Pengawas (Slide 28)"
-                                            >
-                                                <SlidersHorizontal className="w-3 h-3" />
-                                                <span>Konfigurasi</span>
-                                            </button>
-                                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${getStatusBadge(selectedUnit.status).bg}`}>
-                                                {getStatusBadge(selectedUnit.status).label}
-                                            </span>
-                                        </div>
                                     </div>
 
                                     <div className="flex items-start justify-between gap-3.5">
@@ -1063,7 +1444,24 @@ export default function GpsTrackingPage() {
 
                                             <div className="text-[11px] text-slate-500 flex items-center gap-1.5 pt-0.5">
                                                 <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                                <span className="truncate">{selectedUnit.operator.shift}</span>
+                                                <span className="truncate">{activeShift.window_label || selectedUnit.operator.shift}</span>
+                                            </div>
+                                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px]">
+                                                <span className="bg-slate-100 text-slate-700 font-semibold px-2 py-0.5 rounded border border-slate-200/80">
+                                                    {selectedUnit.model}
+                                                </span>
+                                                <span className={`font-bold px-2 py-0.5 rounded border ${
+                                                    selectedUnit.equipmentCategory === 'Support'
+                                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                        : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                                }`}>
+                                                    {selectedUnit.equipmentCategory || 'General'}
+                                                </span>
+                                                {selectedUnit.tankCapacity != null && selectedUnit.tankCapacity > 0 && (
+                                                    <span className="bg-cyan-50 text-cyan-800 font-semibold px-2 py-0.5 rounded border border-cyan-200 font-mono">
+                                                        Tangki: {selectedUnit.tankCapacity} L
+                                                    </span>
+                                                )}
                                             </div>
                                         </div>
 
@@ -1087,78 +1485,102 @@ export default function GpsTrackingPage() {
                                 <div className="mt-3 pt-2.5 border-t border-slate-100 space-y-1.5 text-xs text-slate-600 font-medium">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                         <span className="flex items-center gap-1.5">
-                                            <Phone className="w-3.5 h-3.5 text-blue-600" />
-                                            {selectedUnit.operator.phone}
+                                            <User className="w-3.5 h-3.5 text-blue-600" />
+                                            {selectedUnit.operator.position || 'Operator Alat Berat'} ({selectedUnit.operator.department || 'Operation'})
                                         </span>
-                                        <span className="flex items-center gap-1.5">
+                                        <span className="flex items-center gap-1.5" title={selectedUnit.companyName}>
                                             <MapPin className="w-3.5 h-3.5 text-emerald-600" />
-                                            Site {selectedUnit.site} Tambang
+                                            {selectedUnit.site} • {selectedUnit.siteName || 'Tambang HPU'}
                                         </span>
                                     </div>
                                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200/70">
-                                        <span className="truncate"><strong>Job:</strong> {selectedUnit.jobUnit}</span>
-                                        <span className="truncate"><strong>Pengawas:</strong> {selectedUnit.supervisor}</span>
+                                        <span className="truncate">
+                                            <strong>Job:</strong> {(selectedUnit.dedicatedStatus || selectedUnit.jobUnit) || '-'}
+                                            {selectedUnit.statusReason ? ` (${selectedUnit.statusReason})` : ''}
+                                        </span>
+                                        <span className="truncate"><strong>Pengawas:</strong> {selectedUnit.supervisor || '-'}</span>
                                     </div>
+                                    {(selectedUnit.pitLocation || selectedUnit.submaterial || selectedUnit.productivityProblem) && (
+                                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                                            {selectedUnit.pitLocation && (
+                                                <span className="bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded font-semibold">
+                                                    Pit: {selectedUnit.pitLocation}
+                                                </span>
+                                            )}
+                                            {selectedUnit.submaterial && (
+                                                <span className="bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded font-semibold">
+                                                    Submaterial: {selectedUnit.submaterial}
+                                                </span>
+                                            )}
+                                            {selectedUnit.productivityProblem && (
+                                                <span className="bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded font-semibold">
+                                                    Kendala: {selectedUnit.productivityProblem}
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             </div>
 
-                            {/* Card B: Current Trip Card (Slide 19 + Poin 10: Waktu Start & Stop + Poin 14: Tanggal & Shift) */}
+                            {/* Card B: Cycle Flow & Hauling */}
                             <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs flex flex-col justify-between">
                                 <div>
                                     <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-2.5">
                                         <div>
                                             <span className="text-xs font-bold text-slate-500 tracking-wider flex items-center gap-1.5 uppercase">
                                                 <Activity className="w-3.5 h-3.5 text-blue-600" />
-                                                CURRENT TRIP & HAULING
+                                                CYCLE FLOW
                                             </span>
-                                            {/* Poin 14: Penanda Tanggal & Shift Operasional pada Tampilan Ritase */}
                                             <p className="text-[10px] font-medium text-slate-400 mt-0.5">
-                                                {new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })} • Shift 1 Siang
+                                                {new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })} • {activeShift.short_label}
                                             </p>
                                         </div>
-                                        <div className="text-right">
+                                        <div className="flex items-center gap-1.5">
+                                            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200 flex items-center gap-1.5">
+                                                <span className={`w-2 h-2 rounded-full ${MATERIAL_COLORS[selectedUnit.telemetry.loadType]?.dot || 'bg-slate-600'}`}></span>
+                                                Muatan : {selectedUnit.telemetry.loadType}
+                                            </span>
                                             <span className="bg-blue-50 text-blue-700 text-xs font-black px-2.5 py-0.5 rounded-full border border-blue-200 flex items-center gap-1">
                                                 <Flag className="w-3 h-3 text-blue-600" />
-                                                {selectedUnit.telemetry.totalRit} RIT SELESAI
+                                                {selectedUnit.telemetry.totalRit} RIT
                                             </span>
-                                            <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">Target: 30 RIT / Shift</span>
                                         </div>
                                     </div>
 
-                                    {/* Poin 10: Informasi Waktu Start & Waktu Stop pada Equipment */}
+                                    {/* Waktu Start (Engine ON awal shift) & Waktu Stop (Engine OFF) */}
                                     <div className="grid grid-cols-3 gap-2 text-xs mb-3">
                                         <div className="bg-slate-50 p-2 rounded-xl border border-slate-200/70">
                                             <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                                                WAKTU START
+                                                START ENGINE
                                             </span>
                                             <div className="text-xs font-bold text-emerald-700 mt-0.5 font-mono">
-                                                {selectedUnit.telemetry.startTime || '06:00 WITA'}
+                                                {selectedUnit.startEngineTime || '-'}
                                             </div>
                                             <div className="text-[9px] text-slate-400 font-medium">
-                                                Mulai Operasi
+                                                Awal Engine ON ({activeShift.short_label})
                                             </div>
                                         </div>
                                         <div className="bg-slate-50 p-2 rounded-xl border border-slate-200/70">
                                             <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                                                WAKTU STOP
+                                                STOP ENGINE
                                             </span>
                                             <div className="text-xs font-bold text-rose-700 mt-0.5 font-mono">
-                                                18:00 WITA
+                                                {selectedUnit.stopEngineTime || '-'}
                                             </div>
                                             <div className="text-[9px] text-slate-400 font-medium">
-                                                Selesai Shift
+                                                Terakhir Engine OFF
                                             </div>
                                         </div>
                                         <div className="bg-slate-50 p-2 rounded-xl border border-slate-200/70">
                                             <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">
-                                                MUATAN (SLIDE 21)
+                                                MUATAN
                                             </span>
                                             <div className="text-xs font-bold text-slate-900 mt-0.5 flex items-center gap-1.5 truncate">
                                                 <span className={`w-2 h-2 rounded-full shrink-0 ${MATERIAL_COLORS[selectedUnit.telemetry.loadType]?.dot || 'bg-slate-500'}`}></span>
                                                 <span className="truncate">{selectedUnit.telemetry.loadType}</span>
                                             </div>
                                             <div className="text-[9px] text-slate-500 font-medium truncate">
-                                                Vessel {selectedUnit.vesselCapacity} BCM • {selectedUnit.engineOn ? 'Engine ON' : 'Engine OFF'}
+                                                {selectedUnit.engineOn ? 'Engine ON' : 'Engine OFF'} • {selectedUnit.vesselCapacity} BCM
                                             </div>
                                         </div>
                                     </div>
@@ -1203,21 +1625,21 @@ export default function GpsTrackingPage() {
                             </div>
                         </div>
 
-                        {/* Row 3: Summary Telemetri Armada (4 Metric Cards per Slide 19 Mockup) */}
+                        {/* Row 3: Summary Telemetri Armada (Nilai dikosongkan sementara - perangkat sensor Next Project) */}
                         <div className="bg-white border border-slate-200/90 rounded-2xl shadow-xs p-4 space-y-3">
                             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                                 <span className="text-xs font-bold text-slate-500 tracking-wider flex items-center gap-1.5 uppercase">
                                     <Activity className="w-3.5 h-3.5 text-blue-600" />
                                     TELEMETRI SUMMARY • {selectedUnit.plateNo}
                                 </span>
-                                <span className="text-xs font-bold text-slate-500 font-mono">
-                                    Device: {selectedUnit.deviceNo}
+                                <span className="text-[11px] font-medium text-slate-400 font-mono">
+                                    Menunggu perangkat telemetri (Next Project)
                                 </span>
                             </div>
 
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                                 {/* Metric 1: Fuel Consumption */}
-                                <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 hover:bg-white hover:shadow-xs transition-all">
+                                <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3">
                                     <div className="flex items-center gap-2 mb-1.5 text-slate-500">
                                         <div className="w-7 h-7 rounded-lg bg-blue-100 text-blue-600 flex items-center justify-center">
                                             <Fuel className="w-4 h-4" />
@@ -1227,54 +1649,48 @@ export default function GpsTrackingPage() {
                                         </span>
                                     </div>
                                     <div className="flex items-baseline gap-1">
-                                        <span className="text-xl font-extrabold text-slate-900">
-                                            {selectedUnit.telemetry.fuelCons}
-                                        </span>
+                                        <span className="text-xl font-extrabold text-slate-400">-</span>
                                         <span className="text-xs font-bold text-slate-400">Liter</span>
                                     </div>
-                                    <p className="text-[10px] text-slate-400 mt-0.5">Konsumsi Bahan Bakar</p>
+                                    <p className="text-[10px] text-slate-400 mt-0.5">Perangkat belum terpasang</p>
                                 </div>
 
-                                {/* Metric 2: Current Speed */}
-                                <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 hover:bg-white hover:shadow-xs transition-all">
+                                {/* Metric 2: Tyre Pressure */}
+                                <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3">
                                     <div className="flex items-center gap-2 mb-1.5 text-slate-500">
-                                        <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-600 flex items-center justify-center">
+                                        <div className="w-7 h-7 rounded-lg bg-rose-100 text-rose-600 flex items-center justify-center">
                                             <Gauge className="w-4 h-4" />
                                         </div>
                                         <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                                            Kecepatan
+                                            Tyre Pressure
                                         </span>
                                     </div>
                                     <div className="flex items-baseline gap-1">
-                                        <span className="text-xl font-extrabold text-slate-900">
-                                            {selectedUnit.telemetry.speed}
-                                        </span>
-                                        <span className="text-xs font-bold text-slate-400">km/jam</span>
+                                        <span className="text-xl font-extrabold text-slate-400">-</span>
+                                        <span className="text-xs font-bold text-slate-400">Psi</span>
                                     </div>
-                                    <p className="text-[10px] text-slate-400 mt-0.5">Batas Site: {selectedUnit.site === 'HPA' ? '60' : '50'} km/j</p>
+                                    <p className="text-[10px] text-slate-400 mt-0.5">Perangkat belum terpasang</p>
                                 </div>
 
-                                {/* Metric 3: Cycle Time */}
-                                <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 hover:bg-white hover:shadow-xs transition-all">
+                                {/* Metric 3: Payload */}
+                                <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3">
                                     <div className="flex items-center gap-2 mb-1.5 text-slate-500">
                                         <div className="w-7 h-7 rounded-lg bg-amber-100 text-amber-600 flex items-center justify-center">
-                                            <Clock className="w-4 h-4" />
+                                            <Truck className="w-4 h-4" />
                                         </div>
                                         <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                                            Cycle Time
+                                            Payload
                                         </span>
                                     </div>
                                     <div className="flex items-baseline gap-1">
-                                        <span className="text-xl font-extrabold text-slate-900">
-                                            {selectedUnit.telemetry.cycleTimeMinutes}
-                                        </span>
-                                        <span className="text-xs font-bold text-slate-400">menit</span>
+                                        <span className="text-xl font-extrabold text-slate-400">-</span>
+                                        <span className="text-xs font-bold text-slate-400">ton</span>
                                     </div>
-                                    <p className="text-[10px] text-slate-400 mt-0.5">Rata-rata 1 Siklus Ritasi</p>
+                                    <p className="text-[10px] text-slate-400 mt-0.5">Perangkat belum terpasang</p>
                                 </div>
 
                                 {/* Metric 4: Hour Meter */}
-                                <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 hover:bg-white hover:shadow-xs transition-all">
+                                <div className="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3">
                                     <div className="flex items-center gap-2 mb-1.5 text-slate-500">
                                         <div className="w-7 h-7 rounded-lg bg-purple-100 text-purple-600 flex items-center justify-center">
                                             <Hourglass className="w-4 h-4" />
@@ -1284,12 +1700,10 @@ export default function GpsTrackingPage() {
                                         </span>
                                     </div>
                                     <div className="flex items-baseline gap-1">
-                                        <span className="text-xl font-extrabold text-slate-900">
-                                            {selectedUnit.telemetry.hourMeter.toLocaleString('id-ID')}
-                                        </span>
+                                        <span className="text-xl font-extrabold text-slate-400">-</span>
                                         <span className="text-xs font-bold text-slate-400">HM</span>
                                     </div>
-                                    <p className="text-[10px] text-slate-400 mt-0.5">Total Jam Operasional</p>
+                                    <p className="text-[10px] text-slate-400 mt-0.5">Perangkat belum terpasang</p>
                                 </div>
                             </div>
                         </div>
@@ -1356,7 +1770,7 @@ export default function GpsTrackingPage() {
                                             {analytics?.productivity?.hauler_qh_bcm_hr ?? 67.3} <span className="text-[10px] font-bold text-slate-500">BCM/jam/unit</span>
                                         </div>
                                         <div className="text-[10px] text-slate-500 mt-0.5">
-                                            Q = (3600 / CT) × q ({selectedUnit.vesselCapacity} BCM) × 0.85
+                                            Q = (3600 / CT) × q ({selectedUnit.vesselCapacity} BCM) × FK ({analytics?.master_parameters?.submaterial_factor ?? 0.85})
                                         </div>
                                     </div>
                                     <div className="bg-emerald-50/60 border border-emerald-200/70 rounded-xl p-2.5">
@@ -1365,7 +1779,7 @@ export default function GpsTrackingPage() {
                                             {analytics?.productivity?.loader_ql_bcm_hr ?? 1083.8} <span className="text-[10px] font-bold text-slate-500">BCM/jam</span>
                                         </div>
                                         <div className="text-[10px] text-slate-500 mt-0.5">
-                                            Rasio {analytics?.productivity?.haulers_per_loader ?? 12} Hauler / Excavator
+                                            Rasio {analytics?.productivity?.haulers_per_loader ?? 12} Hauler / Excavator ({analytics?.productivity?.total_loaders ?? 6} EX)
                                         </div>
                                     </div>
                                     <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5">
@@ -1378,14 +1792,59 @@ export default function GpsTrackingPage() {
                                         </div>
                                     </div>
                                 </div>
+
+                                {/* Parameter Standar Master HPU (ms_base_ob_and_distance & ms_fuel_ratio_coal) & Ritasi Per Jam (ms_time_range) */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-[10px]">
+                                    <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
+                                        <div className="font-bold text-slate-600 uppercase flex items-center justify-between">
+                                            <span>Standar OB & Fuel Ratio Coal</span>
+                                            <span className="font-mono text-blue-600">Ref: {analytics?.master_parameters?.base_ob_and_distance?.site || 'DMI'}</span>
+                                        </div>
+                                        <div className="grid grid-cols-3 gap-1.5 text-center pt-0.5">
+                                            <div className="bg-white rounded-lg p-1.5 border border-slate-200/60">
+                                                <div className="text-[9px] text-slate-400">Base OB</div>
+                                                <div className="font-mono font-bold text-slate-800">{analytics?.master_parameters?.base_ob_and_distance?.base_ob ?? 0.7546}</div>
+                                            </div>
+                                            <div className="bg-white rounded-lg p-1.5 border border-slate-200/60">
+                                                <div className="text-[9px] text-slate-400">Jarak Dasar</div>
+                                                <div className="font-mono font-bold text-slate-800">{analytics?.master_parameters?.base_ob_and_distance?.pengurang_jarak ?? 1000}m</div>
+                                            </div>
+                                            <div className="bg-white rounded-lg p-1.5 border border-slate-200/60">
+                                                <div className="text-[9px] text-slate-400">FR Getting</div>
+                                                <div className="font-mono font-bold text-emerald-700">{analytics?.master_parameters?.fuel_ratio_coal?.fr_coal_getting ?? 0.265} L/t</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
+                                        <div className="font-bold text-slate-600 uppercase flex items-center justify-between">
+                                            <span>Slot Jam Shift ({activeShift.short_label})</span>
+                                            <span className="font-mono text-slate-500">12 Slot (ms_time_range)</span>
+                                        </div>
+                                        <div className="flex flex-wrap gap-1 pt-0.5">
+                                            {(analytics?.hourly_ritasi || []).slice(0, 12).map((hr: any) => (
+                                                <span
+                                                    key={hr.time_range}
+                                                    className={`px-1.5 py-0.5 rounded font-mono text-[9px] border ${
+                                                        hr.ritasi > 0
+                                                            ? 'bg-blue-600 text-white border-blue-700 font-bold'
+                                                            : 'bg-white text-slate-500 border-slate-200'
+                                                    }`}
+                                                    title={`Jam ${hr.time_range}: ${hr.ritasi} ritasi`}
+                                                >
+                                                    {hr.time_range.replace(' - ', '-')}{hr.ritasi > 0 ? ` (${hr.ritasi})` : ''}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
 
-                            {/* Panel Notifikasi Operasional HPU (PPTX Slide 27) */}
+                            {/* Panel Rekomendasi Operasional */}
                             <div className="xl:col-span-5 bg-white border border-slate-200/90 rounded-2xl shadow-xs p-4 space-y-2.5">
                                 <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                                     <span className="text-xs font-bold text-slate-600 tracking-wider flex items-center gap-1.5 uppercase">
                                         <Bell className="w-3.5 h-3.5 text-amber-600" />
-                                        NOTIFIKASI OPERASIONAL (SLIDE 27)
+                                        REKOMENDASI
                                     </span>
                                     <span className="text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full">
                                         {operationalAlerts.length} Peringatan Aktif
@@ -1446,62 +1905,154 @@ export default function GpsTrackingPage() {
                             </button>
                         </div>
 
-                        <form onSubmit={handleSaveUnitConfig} className="space-y-3 text-xs">
-                            <div>
-                                <label className="block font-bold text-slate-700 mb-1">Status Operasional Unit (Slide 23-24)</label>
-                                <select
-                                    value={cfgStatus}
-                                    onChange={e => setCfgStatus(e.target.value)}
-                                    className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white text-slate-800 font-semibold"
-                                >
-                                    <option value="AUTO">Otomatis (Sensor GPS, Speed & Engine ON)</option>
-                                    <option value="WORKING">Working — Operasi Berjalan (Hijau)</option>
-                                    <option value="IDLING">Idling — Speed 0 Engine ON (Kuning)</option>
-                                    <option value="BREAKDOWN">Break Down — Unscheduled / Accident (Merah)</option>
-                                    <option value="MAINTENANCE">Maintenance — Workshop / Pit Stop (Orange)</option>
-                                    <option value="STANDBY">Standby — Rain / Blasting / No Material (Abu-abu)</option>
-                                    <option value="PARKED">Parked — Ready Tanpa Job / Standby Fee (Hitam)</option>
-                                    <option value="ISOMA">ISOMA — Istirahat / Ibadah / Makan (Grey)</option>
-                                    <option value="REFUELING">Refueling — Pengisian Bahan Bakar (Orange)</option>
-                                    <option value="CHANGE_SHIFT">Change Shift — Pergantian Shift (Slate)</option>
-                                </select>
+                        <form onSubmit={handleSaveUnitConfig} className="space-y-2.5 text-xs max-h-[75vh] overflow-y-auto pr-1">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                    <label className="block font-bold text-slate-700 mb-1">Status Operasional (Slide 23-24)</label>
+                                    <select
+                                        value={cfgStatus}
+                                        onChange={e => setCfgStatus(e.target.value)}
+                                        className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-semibold"
+                                    >
+                                        <option value="AUTO">Otomatis (GPS & Engine)</option>
+                                        <option value="WORKING">Working (Hijau)</option>
+                                        <option value="IDLING">Idling (Kuning)</option>
+                                        <option value="BREAKDOWN">Break Down (Merah)</option>
+                                        <option value="MAINTENANCE">Maintenance (Orange)</option>
+                                        <option value="STANDBY">Standby (Abu-abu)</option>
+                                        <option value="PARKED">Parked (Hitam)</option>
+                                        <option value="ISOMA">ISOMA (Grey)</option>
+                                        <option value="REFUELING">Refueling (Orange)</option>
+                                        <option value="CHANGE_SHIFT">Change Shift (Slate)</option>
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block font-bold text-slate-700 mb-1">Alasan Status (ms_status_item)</label>
+                                    <select
+                                        value={cfgStatusReason}
+                                        onChange={e => setCfgStatusReason(e.target.value)}
+                                        className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-semibold"
+                                    >
+                                        <option value="">-- Otomatis / Normal --</option>
+                                        {(masterCatalog?.status_item_categories || []).map((ic: any) => (
+                                            <option key={ic.id} value={ic.name}>
+                                                [{ic.category_name}] {ic.name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                    <label className="block font-bold text-slate-700 mb-1">Dedicated Job (ms_status_dedicated)</label>
+                                    <select
+                                        value={cfgDedicated}
+                                        onChange={e => { setCfgDedicated(e.target.value); setCfgJob(e.target.value); }}
+                                        className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-semibold"
+                                    >
+                                        {(masterCatalog?.status_dedicated?.length ? masterCatalog.status_dedicated : [
+                                            { id: 1, label: 'Waste Removal' },
+                                            { id: 2, label: 'Coal Mining' },
+                                            { id: 3, label: 'Coal Hauling' },
+                                        ]).map((d: any) => (
+                                            <option key={d.id} value={d.label}>{d.label}</option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block font-bold text-slate-700 mb-1">Lokasi Pit (ms_pit_location)</label>
+                                    <select
+                                        value={cfgPitLocation}
+                                        onChange={e => setCfgPitLocation(e.target.value)}
+                                        className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-semibold"
+                                    >
+                                        <option value="">-- Sesuai Geofence --</option>
+                                        {(masterCatalog?.pit_locations || []).slice(0, 60).map((p: any) => (
+                                            <option key={p.id} value={`${p.site} - ${p.name}`}>[{p.site}] {p.name}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                    <label className="block font-bold text-slate-700 mb-1">Master Material (Slide 21)</label>
+                                    <select
+                                        value={cfgMaterial}
+                                        onChange={e => setCfgMaterial(e.target.value as MaterialType)}
+                                        className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-semibold"
+                                    >
+                                        {(Object.keys(MATERIAL_COLORS) as MaterialType[]).map(m => (
+                                            <option key={m} value={m}>{MATERIAL_COLORS[m].label}</option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block font-bold text-slate-700 mb-1">Submaterial (ms_submaterial)</label>
+                                    <select
+                                        value={cfgSubmaterial}
+                                        onChange={e => setCfgSubmaterial(e.target.value)}
+                                        className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-semibold"
+                                    >
+                                        <option value="">-- Default (Factor 1.0) --</option>
+                                        {(masterCatalog?.submaterials || []).map((sm: any) => (
+                                            <option key={sm.id} value={`${sm.name} (${sm.factor})`}>
+                                                [{sm.site}] {sm.name} (Faktor: {sm.factor})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                    <label className="block font-bold text-slate-700 mb-1">Operator Unit (msemployee)</label>
+                                    <select
+                                        value={cfgOperator}
+                                        onChange={e => setCfgOperator(e.target.value)}
+                                        className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-semibold"
+                                    >
+                                        <option value={selectedUnit.operator.name}>{selectedUnit.operator.name}</option>
+                                        {(masterCatalog?.operators || []).map((op: any) => (
+                                            <option key={op.id} value={op.name}>
+                                                {op.name} ({op.position})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label className="block font-bold text-slate-700 mb-1">Pengawas / Foreman (msemployee)</label>
+                                    <select
+                                        value={cfgSupervisor}
+                                        onChange={e => setCfgSupervisor(e.target.value)}
+                                        className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-semibold"
+                                    >
+                                        <option value={cfgSupervisor}>{cfgSupervisor}</option>
+                                        {(masterCatalog?.supervisors || []).map((sup: any) => {
+                                            const lbl = `${sup.name} (${sup.position})`;
+                                            return <option key={sup.id} value={lbl}>{lbl}</option>;
+                                        })}
+                                    </select>
+                                </div>
                             </div>
 
                             <div>
-                                <label className="block font-bold text-slate-700 mb-1">Job Unit (Slide 22)</label>
+                                <label className="block font-bold text-slate-700 mb-1">Kendala Produktivitas (ms_productivity_problem)</label>
                                 <select
-                                    value={cfgJob}
-                                    onChange={e => setCfgJob(e.target.value)}
-                                    className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white text-slate-800 font-semibold"
+                                    value={cfgProblem}
+                                    onChange={e => setCfgProblem(e.target.value)}
+                                    className="w-full border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 font-semibold"
                                 >
-                                    {JOB_UNIT_OPTIONS.map(j => (
-                                        <option key={j} value={j}>{j}</option>
+                                    <option value="">-- Tidak Ada Kendala Lapangan --</option>
+                                    {(masterCatalog?.productivity_problems || []).map((pp: any) => (
+                                        <option key={pp.id} value={pp.label}>{pp.label}</option>
                                     ))}
                                 </select>
-                            </div>
-
-                            <div>
-                                <label className="block font-bold text-slate-700 mb-1">Master Material (Slide 21 & 28)</label>
-                                <select
-                                    value={cfgMaterial}
-                                    onChange={e => setCfgMaterial(e.target.value as MaterialType)}
-                                    className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white text-slate-800 font-semibold"
-                                >
-                                    {(Object.keys(MATERIAL_COLORS) as MaterialType[]).map(m => (
-                                        <option key={m} value={m}>{MATERIAL_COLORS[m].label}</option>
-                                    ))}
-                                </select>
-                            </div>
-
-                            <div>
-                                <label className="block font-bold text-slate-700 mb-1">Pengawas Lapangan (MCR / Pit)</label>
-                                <input
-                                    type="text"
-                                    value={cfgSupervisor}
-                                    onChange={e => setCfgSupervisor(e.target.value)}
-                                    className="w-full border border-slate-300 rounded-xl px-3 py-2 bg-white text-slate-800 font-semibold"
-                                    placeholder="Nama Pengawas Pit / MCR"
-                                />
                             </div>
 
                             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">

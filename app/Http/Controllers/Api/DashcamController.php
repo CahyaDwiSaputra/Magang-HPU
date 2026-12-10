@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\DashcamFaceRecognition;
 use App\Models\EmployeeModel;
+use App\Services\MasterFleetService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -48,10 +49,10 @@ class DashcamController extends Controller
         $shift     = trim((string) $request->input('shift', ''));
         $photoUrl  = $request->input('photoUrl', null);
 
-        // Tentukan shift otomatis jika kosong
+        // Tentukan shift otomatis dari tabel msshift jika kosong
         if (empty($shift)) {
-            $hour = (int) now()->format('H');
-            $shift = ($hour >= 6 && $hour < 18) ? 'Shift 1 (Siang)' : 'Shift 2 (Malam)';
+            $resolvedShift = MasterFleetService::resolveActiveShift($site ?: 'HPA');
+            $shift = $resolvedShift['name'];
         }
 
         // Jika foto dikirim dalam format data URL Base64 dari HTML5 Canvas kamera kabin
@@ -206,16 +207,28 @@ class DashcamController extends Controller
             });
         }
 
-        $limit = (int) $request->input('limit', 25);
+        $limit = (int) $request->input('limit', 150);
         $employees = $query->orderBy('EmployeeName')->take($limit)->get();
 
-        $data = $employees->map(function ($emp) {
+        $catalog = MasterFleetService::getFullMasterCatalog();
+        $deptsById = [];
+        foreach (($catalog['departments'] ?? []) as $d) {
+            $deptsById[$d['dept_id']] = $d['dept_name'];
+        }
+        $sitesMap = $catalog['sites'] ?? [];
+
+        $data = $employees->map(function ($emp) use ($deptsById, $sitesMap) {
+            $siteId = strtoupper(trim((string) ($emp->SiteId ?? '')));
             return [
-                'id'       => (string) $emp->EmployeeID,
-                'name'     => $emp->EmployeeName,
-                'position' => $emp->PositionName ?: 'Operator Alat Berat',
-                'dept'     => $emp->DeptID,
-                'site'     => $emp->SiteId,
+                'id'        => (string) $emp->EmployeeID,
+                'name'      => $emp->EmployeeName,
+                'position'  => $emp->PositionName ?: 'Operator Alat Berat',
+                'dept'      => $emp->DeptID,
+                'dept_name' => $deptsById[(int) $emp->DeptID] ?? 'Operation',
+                'class'     => $emp->Class ?? 'II',
+                'status'    => $emp->Status ?? 'AKTIF',
+                'site'      => $siteId,
+                'site_name' => $sitesMap[$siteId]['site_name'] ?? $siteId,
             ];
         });
 
@@ -1037,30 +1050,30 @@ class DashcamController extends Controller
         $site = strtoupper($request->query('site', 'ALL'));
         $geofenceId = $request->query('geofence_id');
 
-        $baseTime = strtotime('2026-11-24 10:25:00');
+        $baseTime = time();
 
         $overspeedLogs = [
             [
-                'id'                 => 'OVS-20261124-001',
+                'id'                 => 'OVS-' . date('Ymd', $baseTime) . '-001',
                 'unit_code'          => 'BDA-DT41107VV (RU-225)',
                 'driver_name'        => 'Budi Santoso',
                 'site'               => 'HPA',
                 'geofence_id'        => 14,
-                'geofence_name'      => 'Jalur Hauling HPA STA KM 14',
+                'geofence_name'      => 'Jalur Hauling HPA STA 18+550',
                 'geofence_type'      => 'infrastruktur',
                 'speed'              => 48,
                 'speed_limit'        => 40,
                 'excess_speed'       => 8,
                 'duration_seconds'   => 165,
                 'duration_formatted' => '2 menit 45 detik',
-                'time'               => date('Y-m-d H:i:s', $baseTime - 45),
-                'time_formatted'     => '10:24 WITA',
+                'time'               => date('Y-m-d H:i:s', $baseTime - 300),
+                'time_formatted'     => date('d M H:i', $baseTime - 300) . ' WITA',
                 'status'             => 'Peringatan Kabin Terkirim',
                 'latitude'           => 2.145620,
                 'longitude'          => 117.412850,
             ],
             [
-                'id'                 => 'OVS-20261124-002',
+                'id'                 => 'OVS-' . date('Ymd', $baseTime) . '-002',
                 'unit_code'          => 'HD-78501 (Trial UNS)',
                 'driver_name'        => 'Slamet Riyadi',
                 'site'               => 'HPA',
@@ -1072,14 +1085,14 @@ class DashcamController extends Controller
                 'excess_speed'       => 6,
                 'duration_seconds'   => 75,
                 'duration_formatted' => '1 menit 15 detik',
-                'time'               => date('Y-m-d H:i:s', $baseTime - 240),
-                'time_formatted'     => '10:21 WITA',
+                'time'               => date('Y-m-d H:i:s', $baseTime - 900),
+                'time_formatted'     => date('d M H:i', $baseTime - 900) . ' WITA',
                 'status'             => 'Peringatan Kabin Terkirim',
                 'latitude'           => 2.138900,
                 'longitude'          => 117.398200,
             ],
             [
-                'id'                 => 'OVS-20261124-003',
+                'id'                 => 'OVS-' . date('Ymd', $baseTime) . '-003',
                 'unit_code'          => 'BDA-DT41107VV (RU-225)',
                 'driver_name'        => 'Budi Santoso',
                 'site'               => 'HPA',
@@ -1091,14 +1104,14 @@ class DashcamController extends Controller
                 'excess_speed'       => 7,
                 'duration_seconds'   => 90,
                 'duration_formatted' => '1 menit 30 detik',
-                'time'               => date('Y-m-d H:i:s', $baseTime - 510),
-                'time_formatted'     => '10:16 WITA',
+                'time'               => date('Y-m-d H:i:s', $baseTime - 1800),
+                'time_formatted'     => date('d M H:i', $baseTime - 1800) . ' WITA',
                 'status'             => 'Diverifikasi Safety Officer',
                 'latitude'           => 2.141200,
                 'longitude'          => 117.405300,
             ],
             [
-                'id'                 => 'OVS-20261124-004',
+                'id'                 => 'OVS-' . date('Ymd', $baseTime - 86400) . '-004',
                 'unit_code'          => 'TrialUNS2',
                 'driver_name'        => 'Agus Prasetyo',
                 'site'               => 'BDA',
@@ -1110,14 +1123,14 @@ class DashcamController extends Controller
                 'excess_speed'       => 10,
                 'duration_seconds'   => 195,
                 'duration_formatted' => '3 menit 15 detik',
-                'time'               => date('Y-m-d H:i:s', $baseTime - 810),
-                'time_formatted'     => '10:11 WITA',
+                'time'               => date('Y-m-d H:i:s', $baseTime - 86400 + 600),
+                'time_formatted'     => date('d M H:i', $baseTime - 86400 + 600) . ' WITA',
                 'status'             => 'Peringatan Kabin Terkirim',
                 'latitude'           => -0.852100,
                 'longitude'          => 114.921300,
             ],
             [
-                'id'                 => 'OVS-20261124-005',
+                'id'                 => 'OVS-' . date('Ymd', $baseTime - 86400) . '-005',
                 'unit_code'          => 'BDA-DT41110VV (RU-230)',
                 'driver_name'        => 'Joko Wahyudi',
                 'site'               => 'BDA',
@@ -1129,14 +1142,14 @@ class DashcamController extends Controller
                 'excess_speed'       => 11,
                 'duration_seconds'   => 260,
                 'duration_formatted' => '4 menit 20 detik',
-                'time'               => date('Y-m-d H:i:s', $baseTime - 1250),
-                'time_formatted'     => '10:04 WITA',
+                'time'               => date('Y-m-d H:i:s', $baseTime - 86400 + 1800),
+                'time_formatted'     => date('d M H:i', $baseTime - 86400 + 1800) . ' WITA',
                 'status'             => 'Investigasi Pengawas Lapangan',
                 'latitude'           => -0.849500,
                 'longitude'          => 114.915800,
             ],
             [
-                'id'                 => 'OVS-20261124-006',
+                'id'                 => 'OVS-' . date('Ymd', $baseTime) . '-006',
                 'unit_code'          => 'HPA-DT47101VV',
                 'driver_name'        => 'Eko Supriyanto',
                 'site'               => 'HPA',
@@ -1149,12 +1162,47 @@ class DashcamController extends Controller
                 'duration_seconds'   => 110,
                 'duration_formatted' => '1 menit 50 detik',
                 'time'               => date('Y-m-d H:i:s', $baseTime - 1600),
-                'time_formatted'     => '09:58 WITA',
+                'time_formatted'     => date('d M H:i', $baseTime - 1600) . ' WITA',
                 'status'             => 'Selesai Ditindak',
                 'latitude'           => 2.148100,
                 'longitude'          => 117.419000,
             ],
         ];
+
+        // Gabungkan alarm overspeed real-time H & H-1 yang tercatat di cmsv6_active_alarms_v2
+        $cachedAlarms = \Illuminate\Support\Facades\Cache::get('cmsv6_active_alarms_v2', []);
+        $minTs = strtotime('yesterday 00:00:00');
+        foreach ($cachedAlarms as $al) {
+            $ts = strtotime((string) ($al['time'] ?? '')) ?: 0;
+            if ($ts < $minTs) continue;
+            $typeCode = (int) ($al['type'] ?? 0);
+            $catLower = strtolower((string) ($al['category'] ?? '') . ' ' . ($al['desc'] ?? ''));
+            if ($typeCode >= 101 && $typeCode <= 199 || str_contains($catLower, 'overspeed') || str_contains($catLower, 'speed')) {
+                $vehName = (string) ($al['vehicle'] ?? 'UNKNOWN');
+                $vehSite = str_contains(strtoupper($vehName), 'BDA') ? 'BDA' : 'HPA';
+                $overspeedLogs[] = [
+                    'id'                 => $al['guid'] ?? ('OVS-' . date('YmdHis', $ts)),
+                    'unit_code'          => $vehName,
+                    'driver_name'        => $al['driver_name'] ?? 'Operator On-Duty',
+                    'site'               => $vehSite,
+                    'geofence_id'        => 0,
+                    'geofence_name'      => $al['location'] ?? 'Koridor Hauling',
+                    'geofence_type'      => 'hauling',
+                    'speed'              => (int) ($al['speed'] ?? 45),
+                    'speed_limit'        => (int) ($al['speed_limit'] ?? 40),
+                    'excess_speed'       => max(1, (int) ($al['speed'] ?? 45) - (int) ($al['speed_limit'] ?? 40)),
+                    'duration_seconds'   => 60,
+                    'duration_formatted' => '1 menit 00 detik',
+                    'time'               => $al['time'] ?? date('Y-m-d H:i:s'),
+                    'time_formatted'     => date('d M H:i', $ts) . ' WITA',
+                    'status'             => ($al['handle_status'] ?? 'Untreated') === 'Handled' ? 'Ditangani Safety Officer' : 'Menunggu Tindakan Safety Officer',
+                    'latitude'           => (float) ($al['latitude'] ?? ($vehSite === 'BDA' ? -1.135 : 2.052)),
+                    'longitude'          => (float) ($al['longitude'] ?? ($vehSite === 'BDA' ? 114.920 : 117.214)),
+                ];
+            }
+        }
+
+        usort($overspeedLogs, fn($a, $b) => strcmp($b['time'] ?? '', $a['time'] ?? ''));
 
         // Filter berdasarkan site jika bukan ALL
         if ($site !== 'ALL') {
@@ -1255,26 +1303,37 @@ class DashcamController extends Controller
         $ctSeconds = max(120, $avgLt + $avgTlt + $avgDt + $avgTet + $avgSt);
         $ctMinutes = round($ctSeconds / 60, 2);
 
+        $catalog = MasterFleetService::getFullMasterCatalog();
+        $activeShift = MasterFleetService::resolveActiveShift($site);
+
         // Slide 5 & 6: Q_h = (3600 / CT_detik) * q * FK
-        // Gunakan kapasitas vessel rata-rata fleet (HD785/777=40 BCM, FMX=30, Scania=24, DT=20) & FK = 0.85
-        $fk = 0.85;
+        // Gunakan faktor material rata-rata dari ms_submaterial jika tersedia
+        $submaterials = $catalog['submaterials'] ?? [];
+        $obSubFactors = array_values(array_filter(array_map(fn($sm) => (float) ($sm['factor'] ?? 1.0), $submaterials), fn($f) => $f > 0));
+        $avgMaterialFactor = !empty($obSubFactors) ? round(array_sum($obSubFactors) / count($obSubFactors), 2) : 0.85;
+        $fk = $avgMaterialFactor > 0 ? min(0.95, $avgMaterialFactor) : 0.85;
         $avgVesselQ = 26.5;
         $qhPerUnit = round((3600 / $ctSeconds) * $avgVesselQ * $fk, 2);
 
-        // Produktivitas Loader (Excavator): misal PC2000/PC1250 bucket ~ 8.5 BCM, CT loader 24 detik, FK 0.85
+        // Produktivitas Loader (Excavator): misal PC2000/PC1250 bucket ~ 8.5 BCM, CT loader 24 detik
         $loaderBucket = 8.5;
         $loaderCtSec  = 24;
-        $qlPerLoader  = round((3600 / $loaderCtSec) * $loaderBucket * $fk, 2); // ~1083.75 BCM/jam
+        $qlPerLoader  = round((3600 / $loaderCtSec) * $loaderBucket * $fk, 2);
 
-        // Jumlah alat angkut aktif per site dari master armada base
+        // Jumlah alat angkut & alat muat aktif per site dari gabungan CMSV6 & master msequipment
+        // Hindari double-count hauler jika unit CMSV6 belum ter-mapping 1:1 ke equipment_id master
         $fleetPath = storage_path('app/cmsv6_base_fleet.json');
-        $baseFleet = file_exists($fleetPath) ? (json_decode(file_get_contents($fleetPath), true) ?: []) : [];
+        $rawBase = file_exists($fleetPath) ? (json_decode(file_get_contents($fleetPath), true) ?: []) : [];
+        $mergedFleet = MasterFleetService::mergeAndEnrichFleet($rawBase, ['HPA', 'BDA']);
+        $baseFleet = $mergedFleet['vehicles'];
         if ($site !== 'ALL') {
             $baseFleet = array_values(array_filter($baseFleet, fn($v) => strtoupper($v['site'] ?? '') === $site));
         }
 
-        $totalHaulers = count(array_filter($baseFleet, fn($v) => in_array($v['type'] ?? 'DT', ['DT', 'HD'], true)));
-        $totalLoaders = max(1, count(array_filter($baseFleet, fn($v) => ($v['type'] ?? '') === 'EXCA')) ?: (int) max(2, round($totalHaulers / 14)));
+        $cmsv6Haulers = count(array_filter($baseFleet, fn($v) => empty($v['master_only']) && in_array($v['type'] ?? 'DT', ['DT', 'HD'], true)));
+        $masterHaulers = count(array_filter($baseFleet, fn($v) => !empty($v['in_master_equipment']) && in_array($v['type'] ?? 'DT', ['DT', 'HD'], true)));
+        $totalHaulers = max($cmsv6Haulers, $masterHaulers);
+        $totalLoaders = max(1, count(array_filter($baseFleet, fn($v) => ($v['type'] ?? '') === 'EXCA')));
         $activeHaulersPerLoader = $totalLoaders > 0 ? round($totalHaulers / $totalLoaders, 1) : 12;
 
         // Slide 7: Match Factor MF = (Na * Qh) / Ql
@@ -1294,14 +1353,69 @@ class DashcamController extends Controller
             $mfDesc   = 'Alat muat dan alat angkut serasi, tidak ada antrian maupun waktu tunggu.';
         }
 
-        // Slide 27: Target Ritasi Plan vs Aktual per shift
-        $hourElapsed = max(1, (int) now('Asia/Makassar')->format('H') >= 6 ? ((int) now('Asia/Makassar')->format('H') - 6 + 1) : ((int) now('Asia/Makassar')->format('H') + 6));
+        // Slide 27: Target Ritasi Plan vs Aktual berdasarkan jadwal msshift aktif
+        $hourElapsed = max(1, (int) ($activeShift['hours_elapsed'] ?? 1));
         $ritasiActual = $todayLogs->count();
         $ritasiPlan   = max(10, (int) round($totalHaulers * 0.45 * $hourElapsed));
+
+        // Ambil Parameter Master OB & Distance (ms_base_ob_and_distance) & Fuel Ratio Coal (ms_fuel_ratio_coal)
+        $baseObBySite = $catalog['base_ob_by_site'] ?? [];
+        $fuelRatioBySite = $catalog['fuel_ratio_by_site'] ?? [];
+        $refBaseOb = $baseObBySite[$site] ?? ($baseObBySite['DMI'] ?? (reset($baseObBySite) ?: ['site' => 'DMI', 'base_ob' => 0.7546, 'pengurang_jarak' => 1000, 'base_over_distance' => 0.015]));
+        $refFuelRatio = $fuelRatioBySite[$site] ?? ($fuelRatioBySite['DMI'] ?? (reset($fuelRatioBySite) ?: ['site' => 'DMI', 'fr_coal_getting' => 0.265, 'fr_coal_hauling' => 0.436, 'fr_coal_haul_road' => 0.03]));
+
+        // Distribusi Ritasi Per Jam mengikuti slot 24 jam dari ms_time_range selama shift aktif (12 jam)
+        $timeRanges = $catalog['time_ranges'] ?? [];
+        $trByHour = [];
+        foreach ($timeRanges as $tr) {
+            $trByHour[(int) $tr['start_hour']] = $tr;
+        }
+        $logsByHour = [];
+        foreach ($todayLogs as $lg) {
+            if (!empty($lg->entered_at)) {
+                $h = (int) \Carbon\Carbon::parse($lg->entered_at)->timezone('Asia/Makassar')->format('H');
+                $logsByHour[$h] = ($logsByHour[$h] ?? 0) + 1;
+            }
+        }
+        $shiftStartHour = (int) substr((string) ($activeShift['start_time'] ?? '06:00'), 0, 2);
+        $hourlyRitasi = [];
+        for ($i = 0; $i < 12; $i++) {
+            $hr = ($shiftStartHour + $i) % 24;
+            $tr = $trByHour[$hr] ?? ['time_range' => sprintf('%02d - %02d', $hr, ($hr + 1) % 24)];
+            $hourlyRitasi[] = [
+                'hour'       => $hr,
+                'time_range' => $tr['time_range'],
+                'ritasi'     => $logsByHour[$hr] ?? 0,
+            ];
+        }
+
+        // Ambil kendala produktivitas aktif dari unit_configs (referensi ms_productivity_problem)
+        $unitConfigsPath = storage_path('app/unit_configs.json');
+        $unitConfigs = file_exists($unitConfigsPath) ? (json_decode(file_get_contents($unitConfigsPath), true) ?: []) : [];
+        $reportedProblems = [];
+        foreach ($unitConfigs as $uKey => $uCfg) {
+            if (!empty($uCfg['productivity_problem'])) {
+                $reportedProblems[] = [
+                    'unit_id' => $uKey,
+                    'problem' => $uCfg['productivity_problem'],
+                    'updated_at' => $uCfg['updated_at'] ?? null,
+                ];
+            }
+        }
 
         return response()->json([
             'status' => 'ok',
             'site'   => $site,
+            'active_shift' => $activeShift,
+            'master_summary' => $mergedFleet['master_summary'],
+            'master_parameters' => [
+                'base_ob_and_distance' => $refBaseOb,
+                'fuel_ratio_coal'      => $refFuelRatio,
+                'submaterial_factor'   => $fk,
+                'site_meta'            => $catalog['sites'][$site] ?? ($catalog['sites']['HPA'] ?? null),
+            ],
+            'hourly_ritasi' => $hourlyRitasi,
+            'reported_problems' => $reportedProblems,
             'cycle_time' => [
                 'loading_time_sec'      => $avgLt,
                 'travel_load_time_sec'  => $avgTlt,
@@ -1363,22 +1477,128 @@ class DashcamController extends Controller
 
         $existing = $configs[$unitKey] ?? [];
         $configs[$unitKey] = array_merge($existing, array_filter([
-            'manual_status'   => $request->input('manual_status'),
-            'job_unit'        => $request->input('job_unit'),
-            'material'        => $request->input('material'),
-            'supervisor'      => $request->input('supervisor'),
-            'operator_name'   => $request->input('operator_name'),
-            'vessel_capacity' => $request->input('vessel_capacity'),
-            'updated_at'      => now()->toIso8601String(),
-        ], fn($v) => $v !== null && $v !== ''));
+            'manual_status'        => $request->input('manual_status'),
+            'job_unit'             => $request->input('job_unit'),
+            'dedicated_status'     => $request->input('dedicated_status'),
+            'status_reason'        => $request->input('status_reason'),
+            'material'             => $request->input('material'),
+            'submaterial'          => $request->input('submaterial'),
+            'pit_location'         => $request->input('pit_location'),
+            'productivity_problem' => $request->input('productivity_problem'),
+            'supervisor'           => $request->input('supervisor'),
+            'operator_name'        => $request->input('operator_name'),
+            'vessel_capacity'      => $request->input('vessel_capacity'),
+            'updated_at'           => now()->toIso8601String(),
+        ], fn($v) => $v !== null));
 
         file_put_contents($path, json_encode($configs, JSON_PRETTY_PRINT));
-        Cache::forget('cmsv6_online_map_v6');
+        \Illuminate\Support\Facades\Cache::forget('cmsv6_online_map_v6');
 
         return response()->json([
             'status' => 'ok',
             'unit_id' => $unitKey,
             'config' => $configs[$unitKey],
+        ]);
+    }
+
+    /**
+     * POST /api/dashcam/unit-status-bulk
+     * Update status beberapa unit sekaligus via checkbox (misal Standby Rain / Breakdown Accident)
+     */
+    public function bulkUpdateUnitStatus(Request $request): JsonResponse
+    {
+        $unitIds = $request->input('unit_ids', []);
+        if (!is_array($unitIds) || empty($unitIds)) {
+            return response()->json(['status' => 'error', 'message' => 'Pilih minimal 1 unit armada'], 422);
+        }
+
+        $manualStatus = strtoupper(trim((string) $request->input('manual_status', '')));
+        if ($manualStatus === '') {
+            return response()->json(['status' => 'error', 'message' => 'Status tujuan wajib dipilih'], 422);
+        }
+
+        $statusReason = trim((string) $request->input('status_reason', ''));
+        $effectiveAt = trim((string) $request->input('effective_at', '')) ?: now()->format('Y-m-d H:i');
+
+        $path = storage_path('app/unit_configs.json');
+        $configs = file_exists($path) ? (json_decode(file_get_contents($path), true) ?: []) : [];
+
+        $updated = [];
+        foreach ($unitIds as $rawId) {
+            $unitKey = trim((string) $rawId);
+            if ($unitKey === '') continue;
+            $existing = $configs[$unitKey] ?? [];
+            $configs[$unitKey] = array_merge($existing, [
+                'manual_status'     => $manualStatus,
+                'status_reason'     => $statusReason !== '' ? $statusReason : ($existing['status_reason'] ?? null),
+                'status_updated_at' => $effectiveAt,
+                'updated_at'        => now()->toIso8601String(),
+            ]);
+            $updated[] = $unitKey;
+        }
+
+        file_put_contents($path, json_encode($configs, JSON_PRETTY_PRINT));
+        \Illuminate\Support\Facades\Cache::forget('cmsv6_online_map_v6');
+
+        return response()->json([
+            'status'        => 'ok',
+            'updated_count' => count($updated),
+            'updated_ids'   => $updated,
+            'manual_status' => $manualStatus,
+            'status_reason' => $statusReason ?: null,
+            'effective_at'  => $effectiveAt,
+        ]);
+    }
+
+    /**
+     * GET /api/dashcam/shift-schedule
+     * Ambil jadwal shift aktif & daftar jadwal msshift per site
+     */
+    public function getShiftSchedule(Request $request): JsonResponse
+    {
+        $site = strtoupper(trim((string) $request->query('site', 'HPA')));
+        return response()->json([
+            'status'       => 'ok',
+            'site'         => $site,
+            'active_shift' => MasterFleetService::resolveActiveShift($site),
+            'all_sites'    => MasterFleetService::getShiftSchedulesBySite(),
+        ]);
+    }
+
+    /**
+     * GET /api/dashcam/master-equipments
+     * Ambil daftar unit alat berat langsung dari master table msequipment
+     */
+    public function getMasterEquipments(Request $request): JsonResponse
+    {
+        $site = strtoupper(trim((string) $request->query('site', 'ALL')));
+        $category = trim((string) $request->query('category', ''));
+
+        $items = MasterFleetService::getMasterEquipments();
+        if ($site !== 'ALL' && $site !== '') {
+            $items = array_values(array_filter($items, fn($it) => $it['auth_group'] === $site));
+        }
+        if ($category !== '' && strtoupper($category) !== 'ALL') {
+            $items = array_values(array_filter($items, fn($it) => strcasecmp($it['category'], $category) === 0));
+        }
+
+        return response()->json([
+            'status' => 'ok',
+            'total'  => count($items),
+            'data'   => $items,
+        ]);
+    }
+
+    /**
+     * GET /api/dashcam/master-catalog
+     * Mengembalikan seluruh katalog referensi Master Data PT HPU (17 tabel)
+     */
+    public function getMasterCatalog(): JsonResponse
+    {
+        return response()->json([
+            'status'          => 'ok',
+            'catalog'         => MasterFleetService::getFullMasterCatalog(),
+            'shift_schedules' => MasterFleetService::getShiftSchedulesBySite(),
         ]);
     }
 }

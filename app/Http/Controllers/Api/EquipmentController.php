@@ -9,6 +9,7 @@ use Illuminate\Validation\Rule;
 use Illuminate\Http\Request;
 use App\Repositories\EquipmentRepo;
 use App\Models\EquipmentModel;
+use App\Services\MasterFleetService;
 
 class EquipmentController extends Controller
 {
@@ -62,6 +63,7 @@ class EquipmentController extends Controller
                 "deleted"           =>$req['deleted']
             ]);
         });
+        MasterFleetService::clearEquipmentCache();
 
         return response()->json([
             'status'=>"ok"
@@ -154,6 +156,7 @@ class EquipmentController extends Controller
 
             EquipmentModel::find($id)->update($data_update);
         });
+        MasterFleetService::clearEquipmentCache();
 
         return response()->json([
             'status'=>"ok"
@@ -183,6 +186,7 @@ class EquipmentController extends Controller
         DB::transaction(function()use($req, $id){
             EquipmentModel::find($id)->delete();
         });
+        MasterFleetService::clearEquipmentCache();
 
         return response()->json([
             'status'=>"ok"

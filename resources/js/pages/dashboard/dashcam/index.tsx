@@ -8,24 +8,40 @@ import {
     Plus, Trash2, MapPin, Clock, Gauge, Layers, Activity, FileText, CheckCircle,
     LayoutGrid, Rows, Star, ArrowUpRight, RotateCcw, Smartphone, Radio, Phone,
     Maximize2, Minimize2, ZoomIn, ZoomOut, Crosshair, Globe, Compass,
-    Mic, MicOff, Volume2, Calendar, Coffee, AlertTriangle, Circle, Minus, Building2
+    Mic, MicOff, Volume2, Calendar, Coffee, AlertTriangle, Circle, Minus, Building2, Image as ImageIcon
 } from 'lucide-react';
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { Map, Marker, Overlay, GeoJson } from 'pigeon-maps';
+import { VehicleDirectionIcon } from '@/components/vehicle-direction-icon';
 
 export type FleetVehicle = {
     id: string;
     plateNo: string;
     deviceNo: string;
     sim?: string;
-    type: 'DT' | 'EXCA' | 'FT';
+    type: 'DT' | 'EXCA' | 'FT' | 'WT' | 'LT' | 'HD';
     model: string;
     site: string;
+    equipment_id?: string | null;
+    manufacturer?: string;
+    model_number?: string;
+    tank_capacity?: number | null;
+    equipment_category?: string;
+    category_desc?: string;
+    in_master_equipment?: boolean;
+    active_shift?: any;
+    site_name?: string;
+    company_name?: string;
+    master_supervisor?: string;
+    supervisor?: string;
     status?: 'ONLINE' | 'STANDBY' | 'LOST_CONNECTION';
     dashcam_status?: 'AVAILABLE' | 'LOST_CONNECTION' | 'NOT_AVAILABLE';
     dashcam_status_label?: string;
+    operational_status?: string;
     has_dashcam?: boolean;
     speed?: number;
+    heading?: number;
+    gps_time?: string | null;
     last_seen?: string | null;
     is_registered?: boolean;
     last_ping?: string | null;
@@ -268,18 +284,40 @@ export default function Page() {
     const [isVehicleDropdownOpen, setIsVehicleDropdownOpen] = useState(false);
     const [vehicleSearchQuery, setVehicleSearchQuery] = useState('');
     const [vehicleTypeFilter, setVehicleTypeFilter] = useState<'ALL' | 'DT' | 'EXCA' | 'FT'>('ALL');
-    const [vehicleStatusFilter, setVehicleStatusFilter] = useState<'ALL' | 'AVAILABLE' | 'LOST_CONNECTION' | 'NOT_AVAILABLE'>('ALL');
+    const [vehicleStatusFilter, setVehicleStatusFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'WORKING' | 'STANDBY' | 'BREAKDOWN'>('ALL');
+    const [selectedSiteFilter, setSelectedSiteFilter] = useState<string>('ALL');
+    const [inspectedMapUnit, setInspectedMapUnit] = useState<boolean>(false);
+    const [gpsPopupUnitId, setGpsPopupUnitId] = useState<string | null>(null);
+    const [findingMediaModal, setFindingMediaModal] = useState<{
+        mode: 'video' | 'image';
+        alarm: any;
+        imageUrl?: string | null;
+        loading?: boolean;
+    } | null>(null);
+
+    // Vehicle tanpa dashcam tidak dimunculkan di halaman Dashcam
+    const dashcamFleet = useMemo(() => {
+        return fleet.filter(v => {
+            const st = v.dashcam_status || (v.status === 'ONLINE' ? 'AVAILABLE' : (v.is_registered ? 'LOST_CONNECTION' : 'NOT_AVAILABLE'));
+            return v.has_dashcam !== false && st !== 'NOT_AVAILABLE';
+        });
+    }, [fleet]);
 
     const statusCounts = useMemo(() => {
-        let avail = 0, lost = 0, notAvail = 0;
-        fleet.forEach(v => {
-            const st = v.dashcam_status || (v.status === 'ONLINE' ? 'AVAILABLE' : (v.is_registered ? 'LOST_CONNECTION' : 'NOT_AVAILABLE'));
-            if (st === 'AVAILABLE') avail++;
-            else if (st === 'LOST_CONNECTION') lost++;
-            else notAvail++;
+        const siteScoped = dashcamFleet.filter(v => selectedSiteFilter === 'ALL' || (v.site && v.site.toUpperCase().includes(selectedSiteFilter)));
+        const total = siteScoped.length;
+        let online = 0, offline = 0, working = 0, standby = 0, breakdown = 0;
+        siteScoped.forEach(v => {
+            const st = v.dashcam_status || (v.status === 'ONLINE' ? 'AVAILABLE' : 'LOST_CONNECTION');
+            if (st === 'AVAILABLE') online++;
+            else offline++;
+            const opSt = (v.operational_status || (st === 'AVAILABLE' && (v.speed || 0) > 0 ? 'WORKING' : 'STANDBY')).toUpperCase();
+            if (['WORKING', 'TRAVEL_ISI', 'TRAVEL_KOSONG'].includes(opSt)) working++;
+            else if (['BREAKDOWN', 'MAINTENANCE'].includes(opSt)) breakdown++;
+            else standby++;
         });
-        return { avail, lost, notAvail };
-    }, [fleet]);
+        return { total, online, offline, working, standby, breakdown };
+    }, [dashcamFleet, selectedSiteFilter]);
     const [streamEngine, setStreamEngine] = useState<'cmsv6' | 'flv'>('flv');
 
     // ── REVISI 1: ON/OFF LIVECAM (DEFAULT: OFF TERLEBIH DAHULU) ──
@@ -303,7 +341,6 @@ export default function Page() {
     const [haulingRoutes, setHaulingRoutes] = useState<any>(null);
     const [operationalPolygons, setOperationalPolygons] = useState<any>(null);
     const [zoneFilterTab, setZoneFilterTab] = useState<'all' | 'operational' | 'sta'>('operational');
-    const [selectedSiteFilter, setSelectedSiteFilter] = useState<string>('ALL');
     const [zoneSearchQuery, setZoneSearchQuery] = useState<string>('');
     // Flag: true saat vehicle baru dipilih & peta belum terpusat ke GPS terbaru
     const mapNeedsRecenter = useRef<boolean>(false);
@@ -332,7 +369,7 @@ export default function Page() {
     }, [fleet]);
 
 
-    const currentVehicle = fleet.find(v => v.id === selectedVehicleId) || fleet[0];
+    const currentVehicle = dashcamFleet.find(v => v.id === selectedVehicleId) || dashcamFleet[0] || fleet[0];
     const activeDeviceId = currentVehicle.deviceNo;
     const selectedVehicle: 'DT' | 'EXCA' = currentVehicle.type === 'EXCA' ? 'EXCA' : 'DT';
 
@@ -346,13 +383,18 @@ export default function Page() {
             { id: "cam2", deviceId: activeDeviceId, apiChannel: 1, label: "CAM 2 — Kabin Pengemudi", hasStream: true },
         ];
 
-    // Filter daftar kendaraan berdasarkan pencarian & filter tipe
-    const filteredVehicles = fleet.filter(v => {
+    // Filter daftar kendaraan: hanya unit ber-dashcam
+    const filteredVehicles = dashcamFleet.filter(v => {
         if (selectedSiteFilter !== 'ALL' && v.site && !v.site.toUpperCase().includes(selectedSiteFilter)) return false;
         if (vehicleTypeFilter !== 'ALL' && v.type !== vehicleTypeFilter) return false;
         if (vehicleStatusFilter !== 'ALL') {
-            const st = v.dashcam_status || (v.status === 'ONLINE' ? 'AVAILABLE' : (v.is_registered ? 'LOST_CONNECTION' : 'NOT_AVAILABLE'));
-            if (st !== vehicleStatusFilter) return false;
+            const st = v.dashcam_status || (v.status === 'ONLINE' ? 'AVAILABLE' : 'LOST_CONNECTION');
+            const opSt = (v.operational_status || (st === 'AVAILABLE' && (v.speed || 0) > 0 ? 'WORKING' : 'STANDBY')).toUpperCase();
+            if (vehicleStatusFilter === 'ONLINE' && st !== 'AVAILABLE') return false;
+            if (vehicleStatusFilter === 'OFFLINE' && st === 'AVAILABLE') return false;
+            if (vehicleStatusFilter === 'WORKING' && !['WORKING', 'TRAVEL_ISI', 'TRAVEL_KOSONG'].includes(opSt)) return false;
+            if (vehicleStatusFilter === 'STANDBY' && ['WORKING', 'TRAVEL_ISI', 'TRAVEL_KOSONG', 'BREAKDOWN', 'MAINTENANCE'].includes(opSt)) return false;
+            if (vehicleStatusFilter === 'BREAKDOWN' && !['BREAKDOWN', 'MAINTENANCE'].includes(opSt)) return false;
         }
         if (!vehicleSearchQuery.trim()) return true;
         const q = vehicleSearchQuery.toLowerCase();
@@ -369,6 +411,7 @@ export default function Page() {
         lat: number | null;
         lng: number | null;
         speed: number;
+        heading: number;
         distance: number;
         fuel: number;       // dalam Liter (raw dari field `ft`)
         satellites: number; // jumlah satelit terkunci (field `gd`)
@@ -383,6 +426,7 @@ export default function Page() {
         lat: 2.045000,
         lng: 117.200000,
         speed: 0,
+        heading: 0,
         distance: 0,
         fuel: 0,
         satellites: 0,
@@ -421,12 +465,15 @@ export default function Page() {
         handle_status?: 'Untreated' | 'Handled';
         current_state?: string;
         time: string;
+        location?: string;
         vehicle?: string;
+        devIdno?: string;
+        speed?: number;
+        speed_limit?: number;
         company?: string;
     };
     const [alarms, setAlarms] = useState<AlarmItem[]>([]);
     const [alarmTab, setAlarmTab] = useState<'all' | 'dms' | 'adas' | 'overspeed'>('all');
-    const [bannerDismissed, setBannerDismissed] = useState(false);
     const [driverList, setDriverList] = useState<{ id: string; name: string; position?: string; dept?: number; site?: string }[]>([]);
     const [searchDriver, setSearchDriver] = useState<string>('');
     const [showCheckin, setShowCheckin] = useState(false);
@@ -576,8 +623,9 @@ export default function Page() {
     const [showGeofenceModal, setShowGeofenceModal] = useState(false);
     const [cameraViewMode, setCameraViewMode] = useState<'dual' | 'cam1' | 'cam2' | 'stacked'>('dual');
 
-    // Poin 10: Penggantian Sensor PTO dengan State Jam Operasional Siklus (Timestamp WITA)
-    const [shiftStartTime] = useState<string>('06:00 WITA');
+    // Poin 10: Penggantian Sensor PTO dengan State Jam Operasional Siklus (msshift WITA)
+    const [shiftSchedules, setShiftSchedules] = useState<Record<string, any>>({});
+    const [masterSummary, setMasterSummary] = useState<any>(null);
     const [cycleStartTime, setCycleStartTime] = useState<string>('10:14 WITA');
     const [alarmScope, setAlarmScope] = useState<'vehicle' | 'fleet'>('vehicle');
     const [haulingStage, setHaulingStage] = useState<HaulingStage>('LOADING');
@@ -642,7 +690,6 @@ export default function Page() {
         if (prevVehicleId.current !== null && prevVehicleId.current !== selectedVehicleId) {
             // Vehicle sungguh-sungguh berganti (bukan initial mount)
             mapNeedsRecenter.current = true;
-            setBannerDismissed(false);
             // Reset posisi lama agar peta tidak terjebak di koordinat armada sebelumnya
             setTelemetry(prev => ({
                 ...prev,
@@ -753,7 +800,7 @@ export default function Page() {
 
     const fetchDrivers = async (query = '') => {
         try {
-            const res = await fetch(`/api/dashcam/drivers?q=${encodeURIComponent(query)}&limit=30`);
+            const res = await fetch(`/api/dashcam/drivers?q=${encodeURIComponent(query)}&limit=150`);
             const data = await res.json();
             if (data.status === 'ok' && data.data) {
                 setDriverList(data.data);
@@ -1601,7 +1648,7 @@ export default function Page() {
 
     const fetchAlarms = async () => {
         try {
-            const res = await fetch('/api/cmsv6/alarms');
+            const res = await fetch(`/api/cmsv6/alarms?live_speed=1&devIdno=${encodeURIComponent(activeDeviceId)}`);
             const data = await res.json();
             if (data.result === 0 && Array.isArray(data.alarms)) {
                 setAlarms(data.alarms);
@@ -1624,6 +1671,8 @@ export default function Page() {
             .then(r => r.json())
             .then(data => {
                 if (data.result === 0 && Array.isArray(data.vehicles) && data.vehicles.length > 0) {
+                    if (data.shift_schedule) setShiftSchedules(data.shift_schedule);
+                    if (data.master_summary) setMasterSummary(data.master_summary);
                     setFleet(data.vehicles);
                     // Prioritaskan unit online dari Site HPA (yang selaras dengan peta rute hauling HPA)
                     const onlineHpaUnit = data.vehicles.find((v: FleetVehicle) => v.status === 'ONLINE' && v.plateNo.startsWith('HPA'));
@@ -1829,6 +1878,7 @@ export default function Page() {
                             lat: hasGPS ? finalLat : prev.lat,
                             lng: hasGPS ? finalLng : prev.lng,
                             speed,
+                            heading: Number(s.hx ?? currentVehicle.heading ?? prev.heading ?? 0),
                             distance: parseFloat(newDistance.toFixed(2)),
                             fuel: s.ft || 0,
                             satellites: s.gd || 0,
@@ -1935,9 +1985,22 @@ export default function Page() {
         return false;
     };
 
-    // Filter alarms khusus untuk armada yang sedang aktif dilihat vs seluruh konsesi
-    const currentVehicleAlarms = alarms.filter(a => doesAlarmMatchVehicle(a, currentVehicle));
-    const activeScopedAlarms = alarmScope === 'vehicle' ? currentVehicleAlarms : alarms;
+    // Helper filter H (hari ini) dan H-1 (kemarin)
+    const isTodayOrYesterday = (timeStr?: string) => {
+        if (!timeStr) return true;
+        const ts = Date.parse(timeStr.replace(' ', 'T'));
+        if (isNaN(ts)) return true;
+        const cutoff = new Date();
+        cutoff.setDate(cutoff.getDate() - 1);
+        cutoff.setHours(0, 0, 0, 0);
+        return ts >= cutoff.getTime();
+    };
+
+    const recentAlarms = useMemo(() => alarms.filter(a => isTodayOrYesterday(a.time)), [alarms]);
+
+    // Filter alarms khusus untuk armada yang sedang aktif dilihat vs seluruh konsesi (H & H-1)
+    const currentVehicleAlarms = recentAlarms.filter(a => doesAlarmMatchVehicle(a, currentVehicle));
+    const activeScopedAlarms = alarmScope === 'vehicle' ? currentVehicleAlarms : recentAlarms;
 
     // Filter alarms berdasarkan tab (Poin 11: DMS, ADAS & Overspeed)
     const filteredAlarms = activeScopedAlarms.filter(a => {
@@ -1955,11 +2018,12 @@ export default function Page() {
         return true;
     });
 
-    const untreatedCount = currentVehicleAlarms.filter(a => (a.handle_status ?? 'Untreated') === 'Untreated').length;
+    const untreatedCount = activeScopedAlarms.filter(a => (a.handle_status ?? 'Untreated') === 'Untreated').length;
 
-    // Filter riwayat overspeed (Poin 12) berdasarkan scope armada terpilih vs seluruh armada konsesi
+    // Filter riwayat overspeed H & H-1 berdasarkan scope armada terpilih vs seluruh armada konsesi
     const scopedOverspeedLogs = useMemo(() => {
         return overspeedLogs.filter(log => {
+            if (!isTodayOrYesterday(log.time)) return false;
             if (selectedSiteFilter !== 'ALL' && log.site !== selectedSiteFilter) return false;
             if (alarmScope === 'vehicle') {
                 const normPlate = (currentVehicle.plateNo || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
@@ -1992,43 +2056,97 @@ export default function Page() {
         : siteSpeedConfig.maxSpeed;
     const isCurrentVehicleSpeeding = (telemetry.speed || 0) > speedLimit;
 
-    // Cari alarm kritis/tinggi yang belum ditangani KHUSUS untuk unit ini
-    const untreatedCriticalAlarm = currentVehicleAlarms.find(
-        a => (a.handle_status ?? 'Untreated') === 'Untreated' && (a.severity === 'critical' || a.severity === 'high')
-    );
+    // Cari alarm kritis/speed yang belum ditangani di unit ini ATAU seluruh armada ("Alarm speed untuk semua vehicle")
+    const untreatedSpeedOrCritical =
+        currentVehicleAlarms.find(a => (a.handle_status ?? 'Untreated') === 'Untreated' && (a.severity === 'critical' || a.severity === 'high' || (a.type ?? 0) === 101))
+        || recentAlarms.find(a => (a.handle_status ?? 'Untreated') === 'Untreated' && ((a.type ?? 0) === 101 || (a.category || '').toLowerCase().includes('speed') || (a.desc || '').toLowerCase().includes('overspeed')));
 
-    // Banner warning merah HANYA aktif jika armada yang sedang dilihat memiliki kondisi darurat/warning:
-    // 1. Sedang overspeeding (> 40 km/h)
-    // 2. Memiliki alarm kritis/tinggi yang belum ditangani (Collision, Rollover, Mengantuk, dll.)
+    // Alarm TIDAK hilang sebelum diklik; setelah diklik dicatat di Safety Alarm
     const activeVehicleWarning = isCurrentVehicleSpeeding
         ? {
             guid: 'REALTIME-OVERSPEED',
             category: 'HAULING SAFETY',
             desc: `Overspeed Warning (${telemetry.speed} km/h > ${speedLimit} km/h)`,
             vehicle: currentVehicle.plateNo,
+            devIdno: currentVehicle.deviceNo,
+            location: activeGeofence?.name || `Jalur Hauling ${currentVehicle.site || 'HPA'}`,
+            speed: telemetry.speed,
+            speed_limit: speedLimit,
             time: telemetry.lastUpdate !== '-' ? telemetry.lastUpdate : new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
             severity: 'critical' as const,
             isRealtimeOverspeed: true,
         }
-        : (untreatedCriticalAlarm ? {
-            guid: untreatedCriticalAlarm.guid,
-            category: untreatedCriticalAlarm.category || 'AI Safety Alert',
-            desc: untreatedCriticalAlarm.desc,
-            vehicle: currentVehicle.plateNo,
-            time: untreatedCriticalAlarm.time,
-            severity: untreatedCriticalAlarm.severity,
+        : (untreatedSpeedOrCritical ? {
+            guid: untreatedSpeedOrCritical.guid,
+            category: untreatedSpeedOrCritical.category || 'HAULING SAFETY',
+            desc: untreatedSpeedOrCritical.desc,
+            vehicle: untreatedSpeedOrCritical.vehicle || currentVehicle.plateNo,
+            devIdno: untreatedSpeedOrCritical.devIdno || currentVehicle.deviceNo,
+            location: untreatedSpeedOrCritical.location || `Jalur Hauling ${currentVehicle.site || 'HPA'}`,
+            speed: untreatedSpeedOrCritical.speed,
+            speed_limit: untreatedSpeedOrCritical.speed_limit,
+            time: untreatedSpeedOrCritical.time,
+            severity: untreatedSpeedOrCritical.severity || 'critical',
             isRealtimeOverspeed: false,
         } : null);
 
-    // ── JADWAL SHIFT OPERASIONAL TAMBANG (Shift 1 & Shift 2) ──
+    const handleAcknowledgeBanner = async () => {
+        if (!activeVehicleWarning) return;
+        if (activeVehicleWarning.isRealtimeOverspeed) {
+            try {
+                const res = await fetch('/api/cmsv6/alarms/record-overspeed', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    body: JSON.stringify({
+                        vehicle: activeVehicleWarning.vehicle,
+                        deviceId: activeVehicleWarning.devIdno,
+                        desc: activeVehicleWarning.desc,
+                        category: activeVehicleWarning.category,
+                        location: activeVehicleWarning.location,
+                        speed: activeVehicleWarning.speed || 0,
+                        speed_limit: activeVehicleWarning.speed_limit || 40,
+                        severity: activeVehicleWarning.severity,
+                        mark_handled: true,
+                    }),
+                });
+                const data = await res.json();
+                if (data.result === 0 && Array.isArray(data.alarms)) {
+                    setAlarms(data.alarms);
+                }
+            } catch {}
+        } else {
+            await handleQuickAction(activeVehicleWarning.guid);
+        }
+    };
+
+    const handleOpenFindingMedia = async (mode: 'video' | 'image', alarm: AlarmItem) => {
+        setFindingMediaModal({ mode, alarm, imageUrl: null, loading: mode === 'image' });
+        if (mode === 'image') {
+            try {
+                const ch = (alarm.category || '').toLowerCase().includes('dms') ? 2 : 1;
+                const res = await fetch('/api/cmsv6/snapshot', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    body: JSON.stringify({ channel: ch, devIdno: alarm.devIdno || activeDeviceId }),
+                });
+                const data = await res.json();
+                setFindingMediaModal({ mode, alarm, imageUrl: data.photo_url || null, loading: false });
+            } catch {
+                setFindingMediaModal({ mode, alarm, imageUrl: null, loading: false });
+            }
+        }
+    };
+
+    // ── JADWAL SHIFT OPERASIONAL TAMBANG (Dinamis dari tabel msshift sesuai site) ──
+    const activeShiftData = shiftSchedules[currentVehicle.site] || currentVehicle.active_shift || shiftSchedules[selectedSiteFilter] || shiftSchedules['HPA'];
     const currentHour = new Date().getHours();
-    const isShift1 = currentHour >= 6 && currentHour < 18;
+    const isShift1Fallback = currentHour >= 6 && currentHour < 18;
     const shiftSchedule = {
-        name: isShift1 ? 'Shift 1 (Siang)' : 'Shift 2 (Malam)',
-        startTime: isShift1 ? '06:00 WITA' : '18:00 WITA',
-        restTime: isShift1 ? '12:00 – 13:00 WITA' : '00:00 – 01:00 WITA',
-        endTime: isShift1 ? '18:00 WITA' : '06:00 WITA',
-        isResting: isShift1 ? (currentHour === 12) : (currentHour === 0),
+        name: activeShiftData?.name || (isShift1Fallback ? 'Shift 1 (Siang)' : 'Shift 2 (Malam)'),
+        startTime: activeShiftData?.start_time_wita || (isShift1Fallback ? '06:00 WITA' : '18:00 WITA'),
+        restTime: activeShiftData?.rest_time_wita || (isShift1Fallback ? '12:00 – 13:00 WITA' : '00:00 – 01:00 WITA'),
+        endTime: activeShiftData?.end_time_wita || (isShift1Fallback ? '18:00 WITA' : '06:00 WITA'),
+        isResting: activeShiftData?.is_resting ?? (isShift1Fallback ? (currentHour === 12) : (currentHour === 0)),
     };
 
     return (
@@ -2083,42 +2201,38 @@ export default function Page() {
                         </div>
                     </div>
 
-                    {/* Floating Emergency Alarm Banner (HANYA tampil jika armada yang sedang dilihat ada kondisi warning) */}
-                    {activeVehicleWarning && !bannerDismissed && (
+                    {/* Floating Emergency Alarm Banner (Tidak hilang sebelum diklik; setelah diklik tercatat di Safety Alarm) */}
+                    {activeVehicleWarning && (
                         <div className="bg-gradient-to-r from-rose-600 to-red-600 text-white p-3.5 rounded-xl shadow-xs flex items-center justify-between gap-4 animate-in fade-in duration-300">
                             <div className="flex items-center gap-3">
                                 <div className="p-2 bg-white/20 rounded-lg">
                                     <ShieldAlert className="w-5 h-5 text-white" />
                                 </div>
                                 <div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-2 flex-wrap">
                                         <span className="text-[11px] font-bold uppercase tracking-wider bg-black/30 px-2 py-0.5 rounded">
-                                            {activeVehicleWarning.category || 'AI Safety Alert'}
+                                            {activeVehicleWarning.category || 'HAULING SAFETY'}
                                         </span>
                                         <span className="text-sm font-bold">{activeVehicleWarning.desc}</span>
                                     </div>
-                                    <p className="text-xs text-white/80 mt-0.5">
-                                        Unit: {activeVehicleWarning.vehicle} • Waktu: {activeVehicleWarning.time} • Status: Menunggu Tindakan Safety Officer
+                                    <p className="text-xs text-white/90 mt-0.5">
+                                        Unit: {activeVehicleWarning.vehicle} • Waktu: {activeVehicleWarning.time} • Lokasi: {activeVehicleWarning.location} • Status: Menunggu Tindakan Safety Officer
                                     </p>
                                 </div>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                                 <button
-                                    onClick={() => {
-                                        if (activeVehicleWarning.isRealtimeOverspeed) {
-                                            setBannerDismissed(true);
-                                        } else {
-                                            handleQuickAction(activeVehicleWarning.guid);
-                                        }
-                                    }}
+                                    type="button"
+                                    onClick={handleAcknowledgeBanner}
                                     className="text-xs font-bold bg-white text-rose-700 hover:bg-rose-50 px-3 py-1.5 rounded-lg shadow-xs transition cursor-pointer"
                                 >
                                     Tangani Sekarang
                                 </button>
                                 <button
-                                    onClick={() => setBannerDismissed(true)}
+                                    type="button"
+                                    onClick={handleAcknowledgeBanner}
                                     className="p-1.5 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition cursor-pointer"
-                                    title="Tutup banner"
+                                    title="Konfirmasi & catat ke Safety Alarm"
                                 >
                                     <X className="w-4 h-4" />
                                 </button>
@@ -2144,7 +2258,7 @@ export default function Page() {
                                             <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 leading-tight">
                                                 Armada Dashcam
                                             </h3>
-                                            <p className="text-[11px] text-gray-400">Total {fleet.length} Unit Terdaftar</p>
+                                            <p className="text-[11px] text-gray-400">Total {dashcamFleet.length} Unit Ber-Dashcam</p>
                                         </div>
                                     </div>
                                     <span className="text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full flex items-center gap-1">
@@ -2174,23 +2288,31 @@ export default function Page() {
                                     )}
                                 </div>
 
-                                {/* Poin Revisi 1.1 Sheet Dashcam: Site Drop Down dibawah search */}
-                                <div className="space-y-1">
-                                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                                        Site Drop Down:
-                                    </label>
-                                    <select
-                                        value={selectedSiteFilter}
-                                        onChange={e => setSelectedSiteFilter(e.target.value as any)}
-                                        className="w-full bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 rounded-xl px-3 py-2 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer shadow-2xs"
-                                    >
-                                            <option value="ALL">Semua Site (ALL HPU)</option>
-                                    <option value="HPA">Site HPA (Berau)</option>
-                                    <option value="BDA">Site BDA (Barito)</option>
-                                    </select>
+                                {/* 6 Status Pills (Ditukar posisi ke ATAS filter tipe; tanpa Non-Dashcam) */}
+                                <div className="grid grid-cols-3 gap-1 text-[10px] font-bold">
+                                    {[
+                                        { key: 'ALL', label: 'Semua', count: statusCounts.total, active: 'bg-slate-900 text-white border-slate-900', idle: 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100' },
+                                        { key: 'ONLINE', label: 'Online', count: statusCounts.online, active: 'bg-emerald-600 text-white border-emerald-600', idle: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100' },
+                                        { key: 'OFFLINE', label: 'Offline', count: statusCounts.offline, active: 'bg-slate-600 text-white border-slate-600', idle: 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200' },
+                                        { key: 'WORKING', label: 'Working', count: statusCounts.working, active: 'bg-blue-600 text-white border-blue-600', idle: 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100' },
+                                        { key: 'STANDBY', label: 'Standby', count: statusCounts.standby, active: 'bg-amber-500 text-white border-amber-500', idle: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100' },
+                                        { key: 'BREAKDOWN', label: 'Breakdown', count: statusCounts.breakdown, active: 'bg-rose-600 text-white border-rose-600', idle: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100' },
+                                    ].map(st => (
+                                        <button
+                                            key={st.key}
+                                            type="button"
+                                            onClick={() => setVehicleStatusFilter(st.key as any)}
+                                            className={`py-1 px-1.5 rounded-lg transition cursor-pointer flex items-center justify-between border ${
+                                                vehicleStatusFilter === st.key ? `${st.active} shadow-xs` : st.idle
+                                            }`}
+                                        >
+                                            <span className="truncate">{st.label}</span>
+                                            <span className="font-mono">{st.count}</span>
+                                        </button>
+                                    ))}
                                 </div>
 
-                                {/* Filter Tipe Armada */}
+                                {/* Filter Tipe Armada (Di bawah kotak status) */}
                                 <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-[11px] font-medium">
                                     {(['ALL', 'DT', 'EXCA', 'FT'] as const).map(tab => (
                                         <button
@@ -2208,167 +2330,96 @@ export default function Page() {
                                     ))}
                                 </div>
 
-                                {/* Status Ketersediaan Dashcam Server 10.10.0.33 (Permintaan Mitra) */}
-                                <div className="grid grid-cols-2 gap-1 text-[10px] font-bold">
-                                    <button
-                                        type="button"
-                                        onClick={() => setVehicleStatusFilter('ALL')}
-                                        className={`py-1 px-2 rounded-lg text-center transition cursor-pointer flex items-center justify-between border ${
-                                            vehicleStatusFilter === 'ALL'
-                                                ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                                        }`}
-                                    >
-                                        <span>Semua Unit</span>
-                                        <span className="font-mono">{fleet.length}</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setVehicleStatusFilter('AVAILABLE')}
-                                        className={`py-1 px-1.5 rounded-lg text-center transition cursor-pointer flex items-center justify-between border ${
-                                            vehicleStatusFilter === 'AVAILABLE'
-                                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                                                : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                                        }`}
-                                    >
-                                        <span className="flex items-center gap-1">
-                                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                            Live Siap
-                                        </span>
-                                        <span className="font-mono">{statusCounts.avail}</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setVehicleStatusFilter('LOST_CONNECTION')}
-                                        className={`py-1 px-1.5 rounded-lg text-center transition cursor-pointer flex items-center justify-between border ${
-                                            vehicleStatusFilter === 'LOST_CONNECTION'
-                                                ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                                                : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-                                        }`}
-                                    >
-                                        <span className="flex items-center gap-1">
-                                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                                            Lost Conn
-                                        </span>
-                                        <span className="font-mono">{statusCounts.lost}</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setVehicleStatusFilter('NOT_AVAILABLE')}
-                                        className={`py-1 px-1.5 rounded-lg text-center transition cursor-pointer flex items-center justify-between border ${
-                                            vehicleStatusFilter === 'NOT_AVAILABLE'
-                                                ? 'bg-slate-600 text-white border-slate-600 shadow-xs'
-                                                : 'bg-slate-100 text-slate-500 border-slate-200 hover:bg-slate-200'
-                                        }`}
-                                    >
-                                        <span>Non-Dashcam</span>
-                                        <span className="font-mono">{statusCounts.notAvail}</span>
-                                    </button>
-                                </div>
-
-                                {/* Vehicle List Panel */}
-                                <div className="flex flex-col gap-1.5 max-h-[500px] overflow-y-auto pr-1">
+                                {/* Vehicle List Panel (Hanya unit ber-dashcam + Ikon GPS Tanggal/Waktu) */}
+                                <div className="flex flex-col gap-1.5 max-h-[540px] overflow-y-auto pr-1">
                                     {filteredVehicles.length === 0 ? (
                                         <div className="p-4 text-center text-xs text-gray-400">
-                                            Tidak ada unit yang cocok dengan pencarian "{vehicleSearchQuery}"
+                                            Tidak ada unit ber-dashcam yang cocok dengan pencarian "{vehicleSearchQuery}"
                                         </div>
                                     ) : (
                                         filteredVehicles.map((v) => {
                                             const isSelected = v.id === currentVehicle.id;
+                                            const showGpsTime = gpsPopupUnitId === v.id;
+                                            const gpsStamp = v.gps_time || v.last_seen || '-';
                                             return (
-                                                <button
+                                                <div
                                                     key={v.id}
-                                                    type="button"
-                                                    onClick={() => setSelectedVehicleId(v.id)}
-                                                    className={`w-full text-left p-2.5 rounded-xl flex items-center justify-between gap-2 transition cursor-pointer border ${
+                                                    onClick={() => {
+                                                        setSelectedVehicleId(v.id);
+                                                        setInspectedMapUnit(false);
+                                                    }}
+                                                    className={`w-full text-left p-2.5 rounded-xl transition cursor-pointer border space-y-1 ${
                                                         isSelected 
                                                             ? 'bg-blue-50/90 border-blue-300 text-blue-900 shadow-xs ring-1 ring-blue-300' 
                                                             : 'bg-slate-50/60 hover:bg-slate-100/90 border-slate-200/80 text-gray-700'
                                                     }`}
                                                 >
-                                                    <div className="flex items-center gap-2.5 min-w-0">
-                                                        <div className={`p-1.5 rounded-lg shrink-0 ${
-                                                            v.type === 'EXCA' ? 'bg-amber-100 text-amber-700' :
-                                                            v.type === 'FT' ? 'bg-emerald-100 text-emerald-700' :
-                                                            'bg-blue-100 text-blue-700'
-                                                        }`}>
-                                                            {v.type === 'EXCA' ? <LandPlot className="w-3.5 h-3.5" /> : <Truck className="w-3.5 h-3.5" />}
-                                                        </div>
-                                                        <div className="min-w-0">
-                                                            <div className="flex items-center gap-1.5 flex-wrap">
-                                                                <span className="font-bold text-xs truncate text-gray-900">{v.plateNo}</span>
-                                                                {/* Status Ketersediaan Dashcam Live / Lost / Belum */}
-                                                                {v.dashcam_status === 'AVAILABLE' || v.status === 'ONLINE' ? (
-                                                                    <span className="text-[8px] font-bold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-0.5">
-                                                                        <span className="w-1 h-1 rounded-full bg-emerald-600 animate-pulse"></span>
-                                                                        LIVE
-                                                                    </span>
-                                                                ) : v.dashcam_status === 'LOST_CONNECTION' ? (
-                                                                    <span className="text-[8px] font-bold px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-0.5">
-                                                                        <span className="w-1 h-1 rounded-full bg-rose-600"></span>
-                                                                        LOST
-                                                                    </span>
-                                                                ) : (
-                                                                    <span className="text-[8px] font-bold px-1 py-0.2 rounded bg-slate-100 text-slate-500 border border-slate-200">
-                                                                        NON-CAM
-                                                                    </span>
-                                                                )}
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <div className="flex items-center gap-2.5 min-w-0">
+                                                            <div className={`p-1.5 rounded-lg shrink-0 ${
+                                                                v.type === 'EXCA' ? 'bg-amber-100 text-amber-700' :
+                                                                v.type === 'FT' ? 'bg-emerald-100 text-emerald-700' :
+                                                                'bg-blue-100 text-blue-700'
+                                                            }`}>
+                                                                {v.type === 'EXCA' ? <LandPlot className="w-3.5 h-3.5" /> : <Truck className="w-3.5 h-3.5" />}
                                                             </div>
-                                                            <div className="text-[10px] text-gray-400 truncate font-mono flex items-center gap-1 mt-0.5">
-                                                                <span>Dev: {v.deviceNo}</span>
-                                                                {v.speed != null && v.speed > 0 && (
-                                                                    <span className="text-blue-600 font-bold">• {v.speed} km/j</span>
-                                                                )}
-                                                                {v.dashcam_status === 'LOST_CONNECTION' && v.last_seen && (
-                                                                    <span className="text-rose-600 font-mono" title={`Terakhir aktif: ${v.last_seen}`}>
-                                                                        • Lost: {v.last_seen.split(' ')[1]?.slice(0, 5) || ''}
-                                                                    </span>
-                                                                )}
+                                                            <div className="min-w-0">
+                                                                <div className="flex items-center gap-1.5 flex-wrap">
+                                                                    <span className="font-bold text-xs truncate text-gray-900">{v.plateNo}</span>
+                                                                    {v.dashcam_status === 'AVAILABLE' || v.status === 'ONLINE' ? (
+                                                                        <span className="text-[8px] font-bold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-0.5">
+                                                                            <span className="w-1 h-1 rounded-full bg-emerald-600 animate-pulse"></span>
+                                                                            LIVE
+                                                                        </span>
+                                                                    ) : (
+                                                                        <span className="text-[8px] font-bold px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-0.5">
+                                                                            <span className="w-1 h-1 rounded-full bg-rose-600"></span>
+                                                                            LOST
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                <div className="text-[10px] text-gray-400 truncate font-mono flex items-center gap-1 mt-0.5">
+                                                                    <span>Dev: {v.deviceNo}</span>
+                                                                    {v.speed != null && v.speed > 0 && (
+                                                                        <span className="text-blue-600 font-bold">• {v.speed} km/j</span>
+                                                                    )}
+                                                                </div>
                                                             </div>
                                                         </div>
-                                                    </div>
 
-                                                    <div className="flex items-center gap-1.5 shrink-0">
-                                                        <span className={`w-2.5 h-2.5 rounded-full ${
-                                                            v.dashcam_status === 'AVAILABLE' || v.status === 'ONLINE' ? 'bg-emerald-500 shadow-xs animate-pulse' : 
-                                                            v.dashcam_status === 'LOST_CONNECTION' ? 'bg-rose-500' : 'bg-slate-300'
-                                                        }`} title={
-                                                            v.dashcam_status === 'AVAILABLE' || v.status === 'ONLINE' ? 'Livecam Siap' :
-                                                            v.dashcam_status === 'LOST_CONNECTION' ? (v.last_seen ? `Lost connection sejak ${v.last_seen}` : 'Lost connection') : 'Hardware Dashcam Belum Tersedia'
-                                                        }></span>
-                                                        {isSelected && <Check className="w-4 h-4 text-blue-600" />}
+                                                        <div className="flex items-center gap-1.5 shrink-0">
+                                                            <button
+                                                                type="button"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    setSelectedVehicleId(v.id);
+                                                                    setInspectedMapUnit(true);
+                                                                    setGpsPopupUnitId(prev => prev === v.id ? null : v.id);
+                                                                }}
+                                                                className={`p-1 rounded-md border transition cursor-pointer ${
+                                                                    showGpsTime
+                                                                        ? 'bg-blue-600 text-white border-blue-600'
+                                                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-blue-50 hover:text-blue-600'
+                                                                }`}
+                                                                title={`GPS Tracking: ${gpsStamp}`}
+                                                            >
+                                                                <Navigation className="w-3 h-3" />
+                                                            </button>
+                                                            <span className={`w-2.5 h-2.5 rounded-full ${
+                                                                v.dashcam_status === 'AVAILABLE' || v.status === 'ONLINE' ? 'bg-emerald-500 shadow-xs animate-pulse' : 'bg-rose-500'
+                                                            }`}></span>
+                                                            {isSelected && <Check className="w-4 h-4 text-blue-600" />}
+                                                        </div>
                                                     </div>
-                                                </button>
+                                                    {(showGpsTime || gpsStamp !== '-') && (
+                                                        <div className="pl-9 text-[9px] font-mono text-slate-500 truncate">
+                                                            GPS: {gpsStamp !== '-' ? gpsStamp.split('.')[0] : '-'}
+                                                        </div>
+                                                    )}
+                                                </div>
                                             );
                                         })
                                     )}
-                                </div>
-                            </div>
-
-                            {/* Card 3: CMSV6 Gateway & Dispatch Network */}
-                            <div className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-xs flex flex-col gap-2">
-                                <div className="flex items-center justify-between border-b border-slate-100 pb-2 text-xs">
-                                    <span className="font-semibold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
-                                        <Radio className="w-3.5 h-3.5 text-blue-600" />
-                                        Gateway & Dispatch
-                                    </span>
-                                    <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                                        Online 100%
-                                    </span>
-                                </div>
-                                <div className="space-y-1.5 text-xs">
-                                    <div className="flex items-center justify-between bg-slate-50 p-2 rounded-lg border border-slate-200/80">
-                                        <span className="text-gray-500 text-[11px]">Server CMSV6:</span>
-                                        <span className="font-mono font-bold text-gray-800 text-[11px]">10.10.0.33:8088</span>
-                                    </div>
-                                    <div className="flex items-center justify-between bg-slate-50 p-2 rounded-lg border border-slate-200/80">
-                                        <span className="text-gray-500 text-[11px]">Radio Tambang:</span>
-                                        <span className="font-semibold text-blue-700 text-[11px]">CH-04 Pit Front West</span>
-                                    </div>
-                                    <div className="flex items-center justify-between bg-slate-50 p-2 rounded-lg border border-slate-200/80">
-                                        <span className="text-gray-500 text-[11px]">Safety Officer:</span>
-                                        <span className="font-semibold text-gray-800 text-[11px]">Rahmat H. (HSE-09)</span>
-                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -2402,7 +2453,9 @@ export default function Page() {
                                                 </span>
                                             </div>
                                             <p className="text-[11px] text-gray-400 font-mono">
-                                                Device ID: {currentVehicle.deviceNo} • Site: {currentVehicle.site}
+                                                {currentVehicle.deviceNo?.startsWith('NO-DEV-')
+                                                    ? `Master ID: ${currentVehicle.equipment_id || currentVehicle.id}`
+                                                    : `Device ID: ${currentVehicle.deviceNo}`} • Site: {currentVehicle.site} • {currentVehicle.model}{currentVehicle.tank_capacity ? ` • Tangki ${currentVehicle.tank_capacity}L` : ''}
                                             </p>
                                         </div>
                                     </div>
@@ -2836,13 +2889,13 @@ export default function Page() {
                                                     {currentVehicle.plateNo}
                                                 </span>
                                             </div>
-                                            <div className="flex items-center gap-2 text-[10px] text-slate-400 font-mono mt-0.5">
+                                            <div className="flex items-center gap-2 text-[10px] text-slate-400 font-mono mt-0.5 flex-wrap">
                                                 <span>
                                                     [{(telemetry.lat ?? (currentVehicle.site?.includes('BDA') ? -1.180000 : 2.045000)).toFixed(6)}, {(telemetry.lng ?? (currentVehicle.site?.includes('BDA') ? 114.980000 : 117.200000)).toFixed(6)}]
                                                 </span>
                                                 <span>•</span>
-                                                <span className="text-blue-600 font-bold font-sans">
-                                                    Kecepatan: {telemetry.speed || currentVehicle.speed || 0} km/j
+                                                <span className="text-slate-600 font-semibold">
+                                                    GPS: {telemetry.lastUpdate !== '-' ? telemetry.lastUpdate : (currentVehicle.gps_time || currentVehicle.last_seen || '-')}
                                                 </span>
                                                 {activeGeofence && (
                                                     <>
@@ -2922,6 +2975,7 @@ export default function Page() {
                                             setMapCenter(center);
                                             setMapZoom(zoom);
                                         }}
+                                        onClick={() => setInspectedMapUnit(false)}
                                         provider={mapTileProvider}
                                     >
                                         {/* Rute Hauling Tambang */}
@@ -2960,20 +3014,36 @@ export default function Page() {
                                             />
                                         )}
 
-                                        {/* Marker Titik Lokasi Unit Terpilih */}
+                                        {/* Marker Titik Lokasi Unit Terpilih: Gambar Vehicle Berarah; Kode & Speed hanya muncul saat diklik */}
                                         <Overlay
                                             anchor={[
                                                 telemetry.lat ?? (currentVehicle.site?.includes('BDA') ? -1.180000 : 2.045000),
                                                 telemetry.lng ?? (currentVehicle.site?.includes('BDA') ? 114.980000 : 117.200000)
                                             ]}
-                                            offset={[45, 20]}
+                                            offset={[17, 17]}
                                         >
-                                            <div className="cursor-pointer flex items-center gap-1.5 px-2.5 py-1 rounded-full shadow-xl border-2 border-white bg-blue-600 text-white text-xs font-bold ring-4 ring-blue-500/30 animate-pulse">
-                                                <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                                                <span className="font-mono">{currentVehicle.plateNo}</span>
-                                                <span className="text-[10px] bg-white text-blue-700 px-1 rounded font-sans">
-                                                    {telemetry.speed || currentVehicle.speed || 0} km/j
-                                                </span>
+                                            <div
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    setInspectedMapUnit(prev => !prev);
+                                                }}
+                                                className="relative cursor-pointer flex flex-col items-center"
+                                                title="Klik gambar kendaraan untuk melihat kode unit & speed"
+                                            >
+                                                <VehicleDirectionIcon
+                                                    heading={telemetry.heading || currentVehicle.heading || 0}
+                                                    type={currentVehicle.type}
+                                                    isSelected={true}
+                                                    dotColor="#2563EB"
+                                                />
+                                                {inspectedMapUnit && (
+                                                    <div className="absolute bottom-full mb-1.5 whitespace-nowrap flex items-center gap-1.5 px-2.5 py-0.5 rounded-full shadow-xl border border-white bg-blue-600 text-white text-[11px] font-bold z-30">
+                                                        <span className="font-mono">{currentVehicle.plateNo}</span>
+                                                        <span className="text-[10px] bg-white text-blue-700 px-1.5 rounded font-mono">
+                                                            {telemetry.speed || currentVehicle.speed || 0} km/j
+                                                        </span>
+                                                    </div>
+                                                )}
                                             </div>
                                         </Overlay>
                                     </Map>
@@ -3009,12 +3079,16 @@ export default function Page() {
                                                         alarmScope === 'fleet' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:text-slate-800'
                                                     }`}
                                                 >
-                                                    Semua Armada ({alarms.length})
+                                                    Semua Armada ({recentAlarms.length})
                                                 </button>
+                                                <span className="text-[10px] text-slate-400 font-medium hidden sm:inline">• H & H-1</span>
                                             </div>
                                         </div>
                                     </div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-200 px-2.5 py-0.5 rounded-full">
+                                            {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })} • {shiftSchedule.name} ({shiftSchedule.startTime.replace(' WITA', '')}–{shiftSchedule.endTime.replace(' WITA', '')})
+                                        </span>
                                         {untreatedCount > 0 ? (
                                             <span className="text-[11px] bg-rose-50 text-rose-700 border border-rose-200 font-bold px-2 py-0.5 rounded-full">
                                                 {untreatedCount} Perlu Tindakan
@@ -3296,7 +3370,23 @@ export default function Page() {
                                                             </div>
                                                         </div>
 
-                                                        <div className="shrink-0">
+                                                        <div className="shrink-0 flex items-center gap-1.5">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleOpenFindingMedia('video', alarm)}
+                                                                className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-blue-50 text-slate-600 hover:text-blue-700 transition cursor-pointer"
+                                                                title="Putar video temuan"
+                                                            >
+                                                                <Video className="w-3.5 h-3.5" />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleOpenFindingMedia('image', alarm)}
+                                                                className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 transition cursor-pointer"
+                                                                title="Lihat gambar temuan"
+                                                            >
+                                                                <ImageIcon className="w-3.5 h-3.5" />
+                                                            </button>
                                                             {isHandled ? (
                                                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
                                                                     <Check className="w-3 h-3" /> Selesai
@@ -3319,8 +3409,8 @@ export default function Page() {
                                 )}
                             </div>
 
-                            {/* ── BOTTOM ROW: OPERATOR DETAIL (IMAGE 6) & DIAGNOSTIK HARDWARE (IMAGE 10) ── */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {/* ── BOTTOM ROW: OPERATOR DETAIL (Diagnostik Hardware MDVR dihapus) ── */}
+                            <div className="grid grid-cols-1 gap-4">
                                 {/* Card 9: OPERATOR DETAIL (IMAGE 6) */}
                                     <div className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-xs flex-1 flex flex-col justify-between">
                                         <div>
@@ -3470,60 +3560,92 @@ export default function Page() {
                                             )}
                                         </div>
                                     </div>
-
-                                {/* Card 10: DIAGNOSTIK HARDWARE (IMAGE 10 PADA SHEET 2) */}
-                                <div className="bg-white border border-slate-200/90 rounded-xl p-4 shadow-xs flex flex-col justify-between space-y-3">
-                                    <div>
-                                        <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-2.5">
-                                            <div className="flex items-center gap-2">
-                                                <Radio className="w-4 h-4 text-blue-600" />
-                                                <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                                                    DIAGNOSTIK HARDWARE MDVR
-                                                </span>
-                                            </div>
-                                            <span className="text-xs font-mono font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded">
-                                                {currentVehicle.plateNo}
-                                            </span>
-                                        </div>
-
-                                        <div className="grid grid-cols-2 gap-2.5 text-xs text-center mb-3">
-                                            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80">
-                                                <span className="text-[10px] font-bold text-slate-400 uppercase block">Sinyal 4G MDVR</span>
-                                                <span className="font-bold text-slate-900 text-sm mt-0.5 block">Kuat (-68 dBm)</span>
-                                                <span className="text-[9px] text-emerald-600 font-medium">Standby di Pit</span>
-                                            </div>
-                                            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80">
-                                                <span className="text-[10px] font-bold text-slate-400 uppercase block">GPS Satelit</span>
-                                                <span className="font-bold text-blue-700 text-sm mt-0.5 block">18 Terkunci</span>
-                                                <span className="text-[9px] text-slate-400 font-mono">Presisi Tinggi</span>
-                                            </div>
-                                            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80">
-                                                <span className="text-[10px] font-bold text-slate-400 uppercase block">Storage MDVR</span>
-                                                <span className="font-bold text-emerald-700 text-sm mt-0.5 block">256 GB (Normal)</span>
-                                                <span className="text-[9px] text-slate-400">Status SD/SSD OK</span>
-                                            </div>
-                                            <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/80">
-                                                <span className="text-[10px] font-bold text-slate-400 uppercase block">Kondisi Mesin</span>
-                                                <span className="font-bold text-slate-900 text-sm mt-0.5 block">ON (Running)</span>
-                                                <span className="text-[9px] text-emerald-600 font-medium">Engine Active</span>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
-                                        <span className="font-bold text-[11px] flex items-center gap-1.5">
-                                            <Video className="w-3.5 h-3.5 text-blue-600" />
-                                            Kanal Video Aktif:
-                                        </span>
-                                        <span className="font-mono text-slate-700 font-bold bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200/70">
-                                            CH1 Jalan • CH2 Kabin DMS
-                                        </span>
-                                    </div>
-                                </div>
                             </div>
                         </div>
                     </div>
                 </div>
+
+                {/* ── MODAL PREVIEW VIDEO / GAMBAR TEMUAN ALARM ── */}
+                {findingMediaModal && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+                        <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full p-5 border border-slate-200 space-y-3">
+                            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                                <div>
+                                    <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                                        {findingMediaModal.mode === 'video' ? <Video className="w-4 h-4 text-blue-600" /> : <ImageIcon className="w-4 h-4 text-emerald-600" />}
+                                        {findingMediaModal.mode === 'video' ? 'Video Rekaman Temuan Alarm' : 'Gambar Cuplikan Temuan Alarm'}
+                                    </h4>
+                                    <p className="text-xs text-slate-500 mt-0.5">
+                                        {findingMediaModal.alarm.desc} • {findingMediaModal.alarm.vehicle || currentVehicle.plateNo} • {findingMediaModal.alarm.time}
+                                        {findingMediaModal.alarm.location ? ` • ${findingMediaModal.alarm.location}` : ''}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setFindingMediaModal(null)}
+                                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+
+                            {findingMediaModal.mode === 'video' ? (
+                                <div className="bg-slate-950 rounded-xl overflow-hidden border border-slate-800 aspect-video relative">
+                                    {jsession ? (
+                                        <iframe
+                                            src={camUrl(
+                                                findingMediaModal.alarm.devIdno || activeDeviceId,
+                                                (findingMediaModal.alarm.category || '').toLowerCase().includes('dms') ? 1 : 0,
+                                                jsession,
+                                                cmsBaseUrl,
+                                                streamEngine
+                                            ) || ''}
+                                            className="w-full h-full border-0"
+                                            allow="autoplay; fullscreen"
+                                            title="Video Temuan Alarm"
+                                        />
+                                    ) : (
+                                        <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 text-xs p-6 text-center">
+                                            <VideoOff className="w-8 h-8 mb-2 text-slate-500" />
+                                            Sesi CMSV6 belum aktif untuk memutar stream video temuan.
+                                        </div>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="bg-slate-100 rounded-xl overflow-hidden border border-slate-200 min-h-[260px] flex items-center justify-center p-4">
+                                    {findingMediaModal.loading ? (
+                                        <div className="text-xs text-slate-500 flex items-center gap-2">
+                                            <RotateCw className="w-4 h-4 animate-spin text-blue-600" />
+                                            Mengambil cuplikan gambar dari kamera MDVR...
+                                        </div>
+                                    ) : findingMediaModal.imageUrl ? (
+                                        <img
+                                            src={findingMediaModal.imageUrl}
+                                            alt={findingMediaModal.alarm.desc}
+                                            className="max-h-[420px] rounded-lg object-contain shadow-sm"
+                                        />
+                                    ) : (
+                                        <div className="text-center text-xs text-slate-500 space-y-1">
+                                            <Camera className="w-8 h-8 mx-auto text-slate-400" />
+                                            <p className="font-bold text-slate-700">Cuplikan gambar snapshot belum tersedia dari MDVR</p>
+                                            <p className="text-[11px]">Perangkat {(findingMediaModal.alarm.devIdno || activeDeviceId)} sedang tidak mengembalikan frame gambar atau sedang offline.</p>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            <div className="flex justify-end pt-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setFindingMediaModal(null)}
+                                    className="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold cursor-pointer"
+                                >
+                                    Tutup
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 {/* ── MODAL: RIWAYAT SCAN WAJAH & PENUGASAN DRIVER ── */}
                 {showHistory && (

@@ -220,6 +220,10 @@ Route::controller(DashcamController::class)->prefix("/dashcam")->withoutMiddlewa
     Route::get("/fleet-analytics", "getFleetAnalytics");
     Route::get("/unit-configs", "getUnitConfigs");
     Route::post("/unit-config", "saveUnitConfig");
+    Route::post("/unit-status-bulk", "bulkUpdateUnitStatus");
+    Route::get("/shift-schedule", "getShiftSchedule");
+    Route::get("/master-equipments", "getMasterEquipments");
+    Route::get("/master-catalog", "getMasterCatalog");
 });
 
 // CMSV6 PROXY — semua request ke server CMSV6 dilewatkan melalui backend (menghindari CORS)
@@ -231,6 +235,7 @@ Route::controller(CmsV6ProxyController::class)->prefix('/cmsv6')->withoutMiddlew
     Route::post('/alarms/handle',       'handleAlarm');       // Selesaikan 1 alarm
     Route::post('/alarms/batch-handle', 'batchHandleAlarms'); // Selesaikan semua alarm
     Route::post('/alarms/trigger',      'triggerAlarm');      // Simulasi alarm untuk testing demo
+    Route::post('/alarms/record-overspeed', 'recordOverspeedAlarm'); // Rekam alarm speed & tandai/catat di safety alarm
     Route::get('/track',               'trackDetail');       // Riwayat GPS / last known location
     Route::get('/vehicle-info',        'vehicleInfo');       // Info kendaraan & driver
     Route::post('/snapshot',           'snapshot');          // Snapshot dari kamera dashcam

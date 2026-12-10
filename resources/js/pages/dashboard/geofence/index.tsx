@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Head } from '@inertiajs/react';
 import Layout from '@/components/layout-navbar';
-import { Map, Marker, Overlay, GeoJson } from 'pigeon-maps';
+import { Map, Marker, Overlay, GeoJson, Draggable } from 'pigeon-maps';
 import {
     MapPin,
     Map as MapIcon,
@@ -145,10 +145,12 @@ export default function GeofencePage() {
     const [mapCenter, setMapCenter] = useState<[number, number]>([2.045000, 117.200000]); // Default: HPA Berau
     const [isMapExpanded, setIsMapExpanded] = useState<boolean>(false);
 
-    // ── STATE FILTER & SELEKSI (POIN 4) ──
+    // ── STATE FILTER & SELEKSI ──
     const [selectedSiteFilter, setSelectedSiteFilter] = useState<'ALL' | 'HPA' | 'BDA'>('ALL');
-    const [zoneFilterTab, setZoneFilterTab] = useState<'all' | 'loading' | 'dumping' | 'facility' | 'infrastructure' | 'road'>('all');
+    const [zoneFilterTab, setZoneFilterTab] = useState<'all' | 'loading' | 'dumping' | 'infrastructure' | 'road'>('all');
     const [zoneSearchQuery, setZoneSearchQuery] = useState<string>('');
+    const [coordSearchInput, setCoordSearchInput] = useState<string>('');
+    const [searchedCoordPin, setSearchedCoordPin] = useState<[number, number] | null>(null);
     const [focusedGeofenceId, setFocusedGeofenceId] = useState<number | null>(null);
     const [showZonesDrawer, setShowZonesDrawer] = useState<boolean>(false);
 
@@ -403,12 +405,13 @@ export default function GeofencePage() {
 
     const infrastructureGeofences = useMemo(() => {
         return geofences.filter(gf => {
-            const isSpecial =
+            const isInfraOrFacility =
+                gf.type === 'parking' ||
                 gf.type === 'custom' ||
                 gf.name.toLowerCase().includes('handak') ||
                 gf.name.toLowerCase().includes('curam') ||
                 gf.name.toLowerCase().includes('wmp');
-            if (!isSpecial) return false;
+            if (!isInfraOrFacility) return false;
             if (selectedSiteFilter !== 'ALL' && (gf.site || 'HPA').toUpperCase() !== selectedSiteFilter) return false;
             return true;
         });
@@ -422,7 +425,6 @@ export default function GeofencePage() {
         });
     }, [geofences, selectedSiteFilter]);
 
-    // Daftar zona untuk drawer (hanya menampilkan fasilitas operasional secara default agar tidak tertimbun 1,400 STA)
     const drawerZones = useMemo(() => {
         let list = geofences;
         if (selectedSiteFilter !== 'ALL') {
@@ -433,11 +435,10 @@ export default function GeofencePage() {
             list = list.filter(g => g.type === 'loading');
         } else if (zoneFilterTab === 'dumping') {
             list = list.filter(g => g.type === 'dumping');
-        } else if (zoneFilterTab === 'facility') {
-            list = list.filter(g => g.type === 'parking');
         } else if (zoneFilterTab === 'infrastructure') {
             list = list.filter(
                 g =>
+                    g.type === 'parking' ||
                     g.type === 'custom' ||
                     g.name.toLowerCase().includes('handak') ||
                     g.name.toLowerCase().includes('curam') ||
@@ -446,7 +447,7 @@ export default function GeofencePage() {
         } else if (zoneFilterTab === 'road') {
             list = list.filter(g => g.type === 'road');
         } else {
-            // Tab 'all': tampilkan semua fasilitas operasional (tanpa menimbun dengan ribuan STA)
+            // Tab 'all': tampilkan semua fasilitas operasional
             list = list.filter(g => g.type !== 'road');
         }
 
@@ -775,6 +776,102 @@ export default function GeofencePage() {
         setShowGeofenceModal(true);
     };
 
+    const handleStartEditVerticesOnMap = (gf: GeofenceItem, e?: React.MouseEvent) => {
+        if (e) e.stopPropagation();
+        const lat = Number(gf.latitude);
+        const lng = Number(gf.longitude);
+        const shape = (gf.geometry_type as 'circle' | 'polygon' | 'line') || 'circle';
+
+        setEditingGeofenceId(gf.id);
+        setFormGeofence({
+            name: gf.name,
+            site: gf.site || 'HPA',
+            type: gf.type,
+            latitude: lat,
+            longitude: lng,
+            radius: Number(gf.radius) || 150,
+            color: gf.color || '#2563EB',
+            address: gf.address || `Area Konsesi Tambang PT HPU Site ${gf.site || 'HPA'}`,
+            material: gf.material || 'OB',
+            geometry_type: shape,
+            coordinates_json: gf.coordinates_json || '',
+        });
+
+        let pts: [number, number][] = [];
+        if (gf.coordinates_json) {
+            try {
+                const parsed = JSON.parse(gf.coordinates_json);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                    pts = parsed.map((p: any) => [Number(p[0]), Number(p[1])]);
+                }
+            } catch {}
+        }
+        if (pts.length === 0) {
+            const rad = Number(gf.radius) || 150;
+            const dLng = (rad / (6378137.0 * Math.cos((Math.PI * lat) / 180.0))) * (180.0 / Math.PI);
+            pts = [[lat, lng], [lat, Number((lng + dLng).toFixed(7))]];
+        }
+
+        setDrawShape(shape);
+        setDrawnPoints(pts);
+        setIsDrawingMode(true);
+        setShowGeofenceModal(false);
+        setShowZonesDrawer(false);
+        setMapCenter([lat, lng]);
+        setMapZoom(16);
+        setGeofenceNotice(`✏️ Geser titik koordinat "${gf.name}" langsung di peta, lalu klik Simpan.`);
+    };
+
+    const handleDragVertex = (index: number, anchor: [number, number]) => {
+        const updated: [number, number] = [Number(anchor[0].toFixed(7)), Number(anchor[1].toFixed(7))];
+        setDrawnPoints(prev => prev.map((pt, idx) => (idx === index ? updated : pt)));
+    };
+
+    const handleSearchCoordinate = (e?: React.FormEvent) => {
+        if (e) e.preventDefault();
+        const raw = coordSearchInput.trim();
+        if (!raw) return;
+
+        // Cek apakah input berupa pasangan koordinat lat, lng (dipisah koma atau spasi)
+        const match = raw.match(/^\s*(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)\s*$/);
+        if (match) {
+            const lat = parseFloat(match[1]);
+            const lng = parseFloat(match[2]);
+            if (isNaN(lat) || isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+                setGeofenceNotice('⚠️ Format koordinat tidak valid. Contoh: -1.130544, 115.161056');
+                return;
+            }
+            const target: [number, number] = [Number(lat.toFixed(7)), Number(lng.toFixed(7))];
+            setSearchedCoordPin(target);
+            setMapCenter(target);
+            setMapZoom(16);
+            setGeofenceNotice(`📍 Peta diarahkan ke koordinat [${target[0]}, ${target[1]}].${isDrawingMode ? ' Klik "+ Titik" untuk menambahkannya ke geofence.' : ''}`);
+            return;
+        }
+
+        // Fallback: cari nama zona geofence jika bukan angka koordinat
+        const q = raw.toLowerCase();
+        const found = geofences.find(g => g.name.toLowerCase().includes(q));
+        if (found) {
+            handleFocusGeofence(found);
+        } else {
+            setGeofenceNotice(`⚠️ Zona/koordinat "${raw}" tidak ditemukan. Masukkan format: lat, lng`);
+        }
+    };
+
+    const handleAddSearchedPointToDrawing = () => {
+        if (!searchedCoordPin) return;
+        if (!isDrawingMode) {
+            setIsDrawingMode(true);
+            setDrawShape('polygon');
+            setDrawnPoints([searchedCoordPin]);
+            setGeofenceNotice(`📍 Mode digitasi dimulai dari titik [${searchedCoordPin[0]}, ${searchedCoordPin[1]}].`);
+        } else {
+            setDrawnPoints(prev => [...prev, searchedCoordPin]);
+            setGeofenceNotice(`📍 Titik [${searchedCoordPin[0]}, ${searchedCoordPin[1]}] ditambahkan ke digitasi.`);
+        }
+    };
+
     const handleSaveGeofence = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!formGeofence.name.trim()) {
@@ -917,14 +1014,13 @@ export default function GeofencePage() {
                                 </span>
                             </div>
                             <p className="text-xs text-slate-500 font-medium truncate">
-                                Monitoring perimeter konsesi, front loading, disposal timbunan, & rute hauling 94.5 KM PT Harmoni Panca Utama
+                                Membuat batas virtual peta lokasi PIT,DISPOSAL, RUTE HAULING &amp; INFRASTRUKTUR
                             </p>
                         </div>
                     </div>
 
-                    {/* Quick Site Switcher Dropdown & Action Buttons (One-Line Fixed, Never Drops Below) */}
+                    {/* Quick Site Switcher Dropdown Only (Kelola Zona & Tambah Zona dipindah ke toolbar peta) */}
                     <div className="flex items-center gap-2 shrink-0 flex-nowrap self-start lg:self-center">
-                        {/* Site Dropdown Selector */}
                         <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200/90 rounded-xl px-2.5 py-1.5 shadow-xs">
                             <Building2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider shrink-0">
@@ -936,33 +1032,11 @@ export default function GeofencePage() {
                                 className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer pr-1"
                                 title="Pilih Site Konsesi Tambang PT HPU"
                             >
-                                    <option value="ALL">Semua Site (ALL HPU)</option>
-                                    <option value="HPA">Site HPA (Berau)</option>
-                                    <option value="BDA">Site BDA (Barito)</option>
+                                <option value="ALL">Semua Site (ALL HPU)</option>
+                                <option value="HPA">Site HPA (Berau)</option>
+                                <option value="BDA">Site BDA (Barito)</option>
                             </select>
                         </div>
-
-                        {/* Tombol Buka Drawer Manajemen Zona (Poin 3, 4, 5) */}
-                        <button
-                            type="button"
-                            onClick={() => setShowZonesDrawer(true)}
-                            className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
-                            title="Buka daftar & pengaturan visibilitas zona"
-                        >
-                            <SlidersHorizontal className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                            <span>Kelola Zona ({operationalGeofences.length})</span>
-                        </button>
-
-                        {/* Tombol Tambah Geofence Baru */}
-                        <button
-                            type="button"
-                            onClick={handleOpenCreateModal}
-                            className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
-                            title="Tambah Geofence Baru"
-                        >
-                            <Plus className="w-3.5 h-3.5 shrink-0" />
-                            <span>Tambah Zona</span>
-                        </button>
                     </div>
                 </div>
 
@@ -992,26 +1066,57 @@ export default function GeofencePage() {
                     }`}
                 >
                     {/* Command Bar / Toolbar di atas Peta */}
-                    <div className="p-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-white">
-                        {/* Left: Site Selector Dropdown */}
-                        <div className="flex items-center gap-2">
-                            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1">
-                                <Building2 className="w-3.5 h-3.5 text-blue-600" />
-                                Site:
-                            </span>
-                            <select
-                                value={selectedSiteFilter}
-                                onChange={(e) => handleSiteSwitch(e.target.value as any)}
-                                className="bg-slate-100 border border-slate-200 text-xs font-bold text-slate-800 rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
-                                title="Pilih Site Konsesi Tambang PT HPU"
+                    <div className="p-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5 bg-white">
+                        {/* Left: Kelola Zona, Tambah Zona & Tarik Zona */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                                type="button"
+                                onClick={() => setShowZonesDrawer(true)}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+                                title="Buka daftar & pengaturan visibilitas zona"
                             >
-                                    <option value="ALL">Semua Site (ALL HPU)</option>
-                                    <option value="HPA">Site HPA (Berau)</option>
-                                    <option value="BDA">Site BDA (Barito)</option>
-                            </select>
+                                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                                <span>Kelola Zona ({operationalGeofences.length})</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={handleOpenCreateModal}
+                                className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition flex items-center gap-1 cursor-pointer shadow-xs shrink-0 whitespace-nowrap"
+                                title="Tambah Geofence Baru"
+                            >
+                                <Plus className="w-3.5 h-3.5 shrink-0" />
+                                <span>Tambah Zona</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (isDrawingMode) {
+                                        handleCancelDrawing();
+                                    } else {
+                                        setEditingGeofenceId(null);
+                                        setIsDrawingMode(true);
+                                        setMapLayer('satellite');
+                                        setDrawnPoints([]);
+                                        setGeofenceNotice(
+                                            '🖱️ Mode Tarik Zona Aktif: Klik pada peta atau cari koordinat, lalu geser titik sudut sesuka hati.'
+                                        );
+                                    }
+                                }}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs ${
+                                    isDrawingMode
+                                        ? 'bg-rose-600 hover:bg-rose-700 text-white animate-pulse'
+                                        : 'bg-slate-800 hover:bg-slate-900 text-white'
+                                }`}
+                                title="Tarik perimeter geofence interaktif pada peta citra satelit"
+                            >
+                                <LandPlot className="w-3.5 h-3.5" />
+                                <span>{isDrawingMode ? 'Keluar Tarik' : 'Tarik Zona'}</span>
+                            </button>
                         </div>
 
-                        {/* Center: Pengkategorian Group Antar Zona (Poin 4) */}
+                        {/* Center: Tab Filter Zona (Semua | Rute Hauling | PIT | Disposal | Infrastruktur) */}
                         <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-semibold">
                             <button
                                 type="button"
@@ -1026,6 +1131,17 @@ export default function GeofencePage() {
                             </button>
                             <button
                                 type="button"
+                                onClick={() => setZoneFilterTab('road')}
+                                className={`px-2.5 py-1 rounded transition cursor-pointer ${
+                                    zoneFilterTab === 'road'
+                                        ? 'bg-amber-600 text-white shadow-xs'
+                                        : 'text-slate-600 hover:text-slate-900'
+                                }`}
+                            >
+                                Rute Hauling
+                            </button>
+                            <button
+                                type="button"
                                 onClick={() => setZoneFilterTab('loading')}
                                 className={`px-2.5 py-1 rounded transition cursor-pointer ${
                                     zoneFilterTab === 'loading'
@@ -1033,7 +1149,7 @@ export default function GeofencePage() {
                                         : 'text-slate-600 hover:text-slate-900'
                                 }`}
                             >
-                                Pit Loading ({loadingGeofences.length})
+                                PIT ({loadingGeofences.length})
                             </button>
                             <button
                                 type="button"
@@ -1048,17 +1164,6 @@ export default function GeofencePage() {
                             </button>
                             <button
                                 type="button"
-                                onClick={() => setZoneFilterTab('facility')}
-                                className={`px-2.5 py-1 rounded transition cursor-pointer ${
-                                    zoneFilterTab === 'facility'
-                                        ? 'bg-blue-600 text-white shadow-xs'
-                                        : 'text-slate-600 hover:text-slate-900'
-                                }`}
-                            >
-                                Fasilitas ({facilityGeofences.length})
-                            </button>
-                            <button
-                                type="button"
                                 onClick={() => setZoneFilterTab('infrastructure')}
                                 className={`px-2.5 py-1 rounded transition cursor-pointer ${
                                     zoneFilterTab === 'infrastructure'
@@ -1070,103 +1175,64 @@ export default function GeofencePage() {
                             </button>
                         </div>
 
-                        {/* Right: Layer Switcher & Tools */}
-                        <div className="flex items-center gap-2">
-                            {/* Layer Toggles (Poin 5) */}
-                            <div className="hidden xl:flex items-center gap-1 text-xs">
+                        {/* Right: Searching Koordinat, Icon Layer Switcher & Expand */}
+                        <div className="flex flex-wrap items-center gap-2">
+                            <form onSubmit={handleSearchCoordinate} className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                                <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <input
+                                    type="text"
+                                    value={coordSearchInput}
+                                    onChange={e => setCoordSearchInput(e.target.value)}
+                                    placeholder="Cari koordinat (-1.13, 115.16)"
+                                    className="bg-transparent text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none w-44 font-mono"
+                                    title="Masukkan latitude, longitude untuk melompat ke lokasi atau membuat geofence manual"
+                                />
                                 <button
-                                    type="button"
-                                    onClick={() => setShowHaulingRoutes(!showHaulingRoutes)}
-                                    className={`px-2 py-1 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                                        showHaulingRoutes
-                                            ? 'bg-amber-50 text-amber-800 border-amber-300'
-                                            : 'bg-slate-50 text-slate-400 border-slate-200 line-through'
-                                    }`}
-                                    title="Rute Hauling 94.5 KM"
+                                    type="submit"
+                                    className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold cursor-pointer"
+                                    title="Cari lokasi koordinat di peta"
                                 >
-                                    Rute Hauling
+                                    Cari
                                 </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setShowPolygons(!showPolygons)}
-                                    className={`px-2 py-1 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                                        showPolygons
-                                            ? 'bg-blue-50 text-blue-800 border-blue-300'
-                                            : 'bg-slate-50 text-slate-400 border-slate-200 line-through'
-                                    }`}
-                                    title="Poligon Bentuk Fisik"
-                                >
-                                    Poligon
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setShowLabels(!showLabels)}
-                                    className={`px-2 py-1 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                                        showLabels
-                                            ? 'bg-purple-50 text-purple-800 border-purple-300'
-                                            : 'bg-slate-50 text-slate-400 border-slate-200'
-                                    }`}
-                                    title="Papan Nama Fasilitas"
-                                >
-                                    Label Nama
-                                </button>
-                            </div>
+                                {searchedCoordPin && (
+                                    <button
+                                        type="button"
+                                        onClick={handleAddSearchedPointToDrawing}
+                                        className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                                        title="Tambahkan koordinat hasil pencarian sebagai titik geofence"
+                                    >
+                                        + Titik
+                                    </button>
+                                )}
+                            </form>
 
-                            {/* Google Earth vs OpenStreetMap */}
-                            <div className="flex items-center bg-slate-100 p-0.5 rounded-lg gap-0.5 text-xs font-medium">
+                            {/* Icon-only Google Earth vs Peta Jalan */}
+                            <div className="flex items-center bg-slate-100 p-0.5 rounded-lg gap-0.5">
                                 <button
                                     type="button"
                                     onClick={() => setMapLayer('satellite')}
-                                    className={`px-2.5 py-1 rounded-md transition cursor-pointer flex items-center gap-1 ${
+                                    className={`p-1.5 rounded-md transition cursor-pointer flex items-center justify-center ${
                                         mapLayer === 'satellite'
-                                            ? 'bg-white text-slate-900 shadow-xs font-bold'
-                                            : 'text-slate-600 hover:text-slate-900'
+                                            ? 'bg-white text-amber-600 shadow-xs'
+                                            : 'text-slate-500 hover:text-slate-900'
                                     }`}
-                                    title="Citra Satelit Resolusi Tinggi Google Earth"
+                                    title="Citra Satelit Google Earth"
                                 >
-                                    <Compass className="w-3.5 h-3.5 text-amber-500" />
-                                    <span>Google Earth</span>
+                                    <Compass className="w-4 h-4" />
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setMapLayer('street')}
-                                    className={`px-2.5 py-1 rounded-md transition cursor-pointer flex items-center gap-1 ${
+                                    className={`p-1.5 rounded-md transition cursor-pointer flex items-center justify-center ${
                                         mapLayer === 'street'
-                                            ? 'bg-white text-slate-900 shadow-xs font-bold'
-                                            : 'text-slate-600 hover:text-slate-900'
+                                            ? 'bg-white text-blue-600 shadow-xs'
+                                            : 'text-slate-500 hover:text-slate-900'
                                     }`}
-                                    title="Peta Vektor Jalan"
+                                    title="Peta Jalan"
                                 >
-                                    <MapIcon className="w-3.5 h-3.5 text-blue-500" />
-                                    <span>Peta Jalan</span>
+                                    <MapIcon className="w-4 h-4" />
                                 </button>
                             </div>
-
-                            {/* Tombol Mode Tarik Zona Manual */}
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    if (isDrawingMode) {
-                                        handleCancelDrawing();
-                                    } else {
-                                        setIsDrawingMode(true);
-                                        setMapLayer('satellite');
-                                        setDrawnPoints([]);
-                                        setGeofenceNotice(
-                                            '🖱️ Mode Tarik Zona Aktif: Klik langsung pada peta satelit untuk menentukan batas sudut area.'
-                                        );
-                                    }
-                                }}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs ${
-                                    isDrawingMode
-                                        ? 'bg-rose-600 hover:bg-rose-700 text-white animate-pulse'
-                                        : 'bg-slate-900 hover:bg-slate-800 text-white'
-                                }`}
-                                title="Tarik perimeter geofence interaktif pada peta citra satelit"
-                            >
-                                <LandPlot className="w-3.5 h-3.5" />
-                                <span>{isDrawingMode ? 'Keluar Tarik' : 'Tarik Zona'}</span>
-                            </button>
 
                             {/* Maximize Toggle */}
                             <button
@@ -1364,8 +1430,8 @@ export default function GeofencePage() {
                             onClick={handleMapClick}
                             attribution={false}
                         >
-                            {/* 1. LAYER KORIDOR JALUR HAULING */}
-                            {showHaulingRoutes && haulingRoutes && (
+                            {/* 1. LAYER KORIDOR JALUR HAULING (Muncul saat tab Semua atau Rute Hauling aktif) */}
+                            {(zoneFilterTab === 'all' || zoneFilterTab === 'road') && showHaulingRoutes && haulingRoutes && (
                                 <GeoJson
                                     data={haulingRoutes}
                                     styleCallback={(feature: any) => {
@@ -1414,8 +1480,8 @@ export default function GeofencePage() {
                                         if (zoneFilterTab !== 'all') {
                                             if (zoneFilterTab === 'loading' && featType !== 'loading') return { fill: 'transparent', stroke: 'transparent', strokeWidth: 0 };
                                             if (zoneFilterTab === 'dumping' && featType !== 'dumping') return { fill: 'transparent', stroke: 'transparent', strokeWidth: 0 };
-                                            if (zoneFilterTab === 'facility' && featType !== 'parking') return { fill: 'transparent', stroke: 'transparent', strokeWidth: 0 };
-                                            if (zoneFilterTab === 'infrastructure' && featType !== 'custom') return { fill: 'transparent', stroke: 'transparent', strokeWidth: 0 };
+                                            if (zoneFilterTab === 'infrastructure' && featType !== 'custom' && featType !== 'parking') return { fill: 'transparent', stroke: 'transparent', strokeWidth: 0 };
+                                            if (zoneFilterTab === 'road' && featType !== 'road') return { fill: 'transparent', stroke: 'transparent', strokeWidth: 0 };
                                         }
 
                                         const color = feature.properties?.color || '#2563EB';
@@ -1446,15 +1512,14 @@ export default function GeofencePage() {
                                 />
                             )}
 
-                            {/* 4. PIN & PAPAN NAMA FASILITAS (POIN 5: HANYA TAMPIL JIKA TIDAK DISEMBUNYIKAN) */}
+                            {/* 4. PIN & PAPAN NAMA FASILITAS */}
                             {showLabels &&
-                                operationalGeofences.map(gf => {
+                                (zoneFilterTab === 'road' ? roadGeofences : operationalGeofences).map(gf => {
                                     if (hiddenZoneIds.has(gf.id)) return null;
-                                    if (zoneFilterTab !== 'all') {
+                                    if (zoneFilterTab !== 'all' && zoneFilterTab !== 'road') {
                                         if (zoneFilterTab === 'loading' && gf.type !== 'loading') return null;
                                         if (zoneFilterTab === 'dumping' && gf.type !== 'dumping') return null;
-                                        if (zoneFilterTab === 'facility' && gf.type !== 'parking') return null;
-                                        if (zoneFilterTab === 'infrastructure' && gf.type !== 'custom') return null;
+                                        if (zoneFilterTab === 'infrastructure' && gf.type !== 'custom' && gf.type !== 'parking') return null;
                                     }
 
                                     const lat = Number(gf.latitude);
@@ -1541,16 +1606,30 @@ export default function GeofencePage() {
                                     );
                                 })}
 
-                            {/* 6. DRAWING VERTEX MARKERS */}
+                            {/* 6. DRAGGABLE VERTEX MARKERS (Bisa digeser saat buat baru atau edit titik geofence) */}
                             {isDrawingMode &&
                                 drawnPoints.map((pt, idx) => (
-                                    <Marker
+                                    <Draggable
                                         key={`draw-pt-${idx}`}
                                         anchor={pt}
-                                        color="#EF4444"
-                                        width={22}
-                                    />
+                                        offset={[12, 12]}
+                                        onDragMove={(newAnchor) => handleDragVertex(idx, newAnchor)}
+                                        onDragEnd={(newAnchor) => handleDragVertex(idx, newAnchor)}
+                                    >
+                                        <div
+                                            onClick={e => e.stopPropagation()}
+                                            className="w-6 h-6 rounded-full bg-rose-600 hover:bg-rose-500 text-white border-2 border-white shadow-lg flex items-center justify-center text-[10px] font-bold cursor-grab active:cursor-grabbing select-none"
+                                            title={`Titik ${idx + 1}: [${pt[0].toFixed(5)}, ${pt[1].toFixed(5)}] (Geser untuk ubah posisi)`}
+                                        >
+                                            {idx + 1}
+                                        </div>
+                                    </Draggable>
                                 ))}
+
+                            {/* 7. SEARCHED COORDINATE TARGET PIN */}
+                            {searchedCoordPin && (
+                                <Marker anchor={searchedCoordPin} color="#2563EB" width={30} />
+                            )}
                         </Map>
 
                         {/* FLOATING ACTIVE ZONE ACTION CARD DI BAWAH PETA (POIN 3 & 5) */}
@@ -1584,7 +1663,18 @@ export default function GeofencePage() {
                                     </p>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0 pl-2 border-l border-slate-200">
-                                    {/* Button Edit (Poin 3) */}
+                                    {/* Button Geser Titik langsung di peta */}
+                                    <button
+                                        type="button"
+                                        onClick={e => handleStartEditVerticesOnMap(focusedGeofence, e)}
+                                        className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1 transition cursor-pointer shadow-xs"
+                                        title="Geser titik koordinat zona ini di peta"
+                                    >
+                                        <LandPlot className="w-3.5 h-3.5" />
+                                        <span>Geser Titik</span>
+                                    </button>
+
+                                    {/* Button Edit */}
                                     <button
                                         type="button"
                                         onClick={e => handleOpenEditModal(focusedGeofence, e)}
@@ -1935,11 +2025,13 @@ export default function GeofencePage() {
                                         }
                                         className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-slate-900 focus:outline-hidden focus:border-blue-500 text-xs font-semibold"
                                     >
-                                        <option value="loading">Loading Area (Front Penambangan Pit)</option>
-                                        <option value="dumping">Dumping Area (Disposal / Port Jetty)</option>
-                                        <option value="parking">Fasilitas / Workshop / Office</option>
-                                        <option value="road">Jalan Hauling / Checkpoint STA</option>
-                                        <option value="custom">Infrastruktur & Zona Khusus (WMP/Pos/Tower)</option>
+                                        <option value="loading">PIT (Front Penambangan)</option>
+                                        <option value="dumping">Disposal (Timbunan / Port Jetty)</option>
+                                        <option value="road">Rute Hauling / Jalan</option>
+                                        <option value="custom">Infrastruktur &amp; Fasilitas (Workshop/Office/WMP/Pos)</option>
+                                        {formGeofence.type === 'parking' && (
+                                            <option value="parking">Fasilitas / Workshop (Legacy → Infrastruktur)</option>
+                                        )}
                                     </select>
                                 </div>
                             </div>
@@ -2096,35 +2188,29 @@ export default function GeofencePage() {
                                 />
                             </div>
 
-                            {/* Tombol Gambar Ulang Bentuk di Peta jika Mode Edit (Poin 3) */}
+                            {/* Tombol Gambar / Geser Titik Ulang di Peta jika Mode Edit */}
                             {editingGeofenceId !== null && (
                                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-2">
                                     <div className="min-w-0">
-                                        <p className="font-bold text-amber-900 text-xs">Sesuaikan Bentuk Spasial</p>
-                                        <p className="text-[10px] text-amber-700">Tarik ulang titik sudut poligon / jalur di peta satelit Google Earth</p>
+                                        <p className="font-bold text-amber-900 text-xs">Geser / Ubah Titik Spasial</p>
+                                        <p className="text-[10px] text-amber-700">Geser titik koordinat poligon / jalur langsung di peta satelit</p>
                                     </div>
                                     <button
                                         type="button"
                                         onClick={() => {
-                                            setShowGeofenceModal(false);
-                                            setIsDrawingMode(true);
-                                            setDrawShape(formGeofence.geometry_type);
-                                            if (formGeofence.coordinates_json) {
-                                                try {
-                                                    const pts = JSON.parse(formGeofence.coordinates_json);
-                                                    if (Array.isArray(pts) && pts.length > 0) {
-                                                        setDrawnPoints(pts);
-                                                    }
-                                                } catch (e) {}
+                                            const existingGf = geofences.find(g => g.id === editingGeofenceId);
+                                            if (existingGf) {
+                                                handleStartEditVerticesOnMap(existingGf);
                                             } else {
-                                                setDrawnPoints([[formGeofence.latitude, formGeofence.longitude]]);
+                                                setShowGeofenceModal(false);
+                                                setIsDrawingMode(true);
+                                                setDrawShape(formGeofence.geometry_type);
                                             }
-                                            setGeofenceNotice(`✏️ Mengedit bentuk untuk "${formGeofence.name}". Klik titik pada peta atau klik 'Selesai & Simpan'.`);
                                         }}
                                         className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shrink-0 flex items-center gap-1 transition cursor-pointer shadow-xs"
                                     >
                                         <LandPlot className="w-3.5 h-3.5" />
-                                        <span>Gambar di Peta</span>
+                                        <span>Geser di Peta</span>
                                     </button>
                                 </div>
                             )}
