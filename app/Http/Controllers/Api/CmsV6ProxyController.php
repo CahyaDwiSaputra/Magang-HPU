@@ -118,8 +118,9 @@ class CmsV6ProxyController extends Controller
      * GET /api/cmsv6/vehicles
      * Mengambil daftar seluruh unit dashcam yang terdaftar di server PT. HPU
      */
-    public function vehicles(): JsonResponse
+    public function vehicles(Request $request): \Symfony\Component\HttpFoundation\Response
     {
+        $dashcamOnly = $request->boolean('dashcam_only', false);
         $client = new \App\Services\CmsV6Client(15);
         $vehicles = \App\Services\CmsV6Client::loadBaseFleet();
         if (empty($vehicles)) {
@@ -130,9 +131,12 @@ class CmsV6ProxyController extends Controller
             ];
         }
 
-        // Perkaya & gabungkan 137 unit CMSV6 dengan Master Equipment (msequipment) & seluruh site mssite
+        // Perkaya & gabungkan unit CMSV6 dengan Master Equipment (msequipment) & seluruh site mssite
         $mergedFleet    = MasterFleetService::mergeAndEnrichFleet($vehicles, []);
         $vehicles       = $mergedFleet['vehicles'];
+        if ($dashcamOnly) {
+            $vehicles = array_values(array_filter($vehicles, fn($v) => empty($v['master_only']) && !empty($v['deviceNo']) && !str_starts_with((string) $v['deviceNo'], 'NO-DEV-')));
+        }
         $truckFactorMap = $mergedFleet['truck_factor_map'];
         $masterSummary  = $mergedFleet['master_summary'];
 
@@ -146,12 +150,17 @@ class CmsV6ProxyController extends Controller
             foreach ($client->getDeviceStatusBatch($devIds) as $id => $st) {
                 $s1 = (int) ($st['s1'] ?? 0);
                 $s2 = (int) ($st['s2'] ?? 0);
-                $map[$id] = [
-                    'ol'         => ($st['ol'] ?? 0) == 1,
-                    'sp'         => ($st['sp'] ?? 0) / 10.0,
-                    'gt'         => $st['gt'] ?? null,
-                    'lat'        => isset($st['lat']) ? $st['lat'] / 1000000.0 : null,
-                    'lng'        => isset($st['lng']) ? $st['lng'] / 1000000.0 : null,
+                                $rawLat = isset($st['lat']) ? $st['lat'] / 1000000.0 : null;
+                                $rawLng = isset($st['lng']) ? $st['lng'] / 1000000.0 : null;
+                                // Abaikan koordinat default pabrik di luar Indonesia (mis. Shenzhen 22.63, 113.92 sebelum GPS lock)
+                                $inIndonesia = $rawLat !== null && $rawLng !== null
+                                    && $rawLat >= -12.0 && $rawLat <= 8.0 && $rawLng >= 94.0 && $rawLng <= 142.0;
+                                $map[$id] = [
+                                    'ol'         => ($st['ol'] ?? 0) == 1,
+                                    'sp'         => ($st['sp'] ?? 0) / 10.0,
+                                    'gt'         => $st['gt'] ?? null,
+                                    'lat'        => $inIndonesia ? $rawLat : null,
+                                    'lng'        => $inIndonesia ? $rawLng : null,
                     'heading'    => (int) ($st['hx'] ?? 0),
                     'engine_on'  => ($s1 & 1) === 1,
                     'pto_on'     => ($s2 & 1) === 1,
@@ -425,7 +434,13 @@ class CmsV6ProxyController extends Controller
             $v['supervisor']          = $cfg['supervisor'] ?? null;
             $v['manual_status']       = $cfg['manual_status'] ?? 'AUTO';
             $v['vessel_capacity']     = (float) ($cfg['vessel_capacity'] ?? $vesselCap);
-            $v['active_shift']        = $unitShift;
+            $v['active_shift']        = [
+                'shift_number'    => $unitShift['shift_number'] ?? 1,
+                'short_label'     => $unitShift['short_label'] ?? 'Shift 1 Siang',
+                'window_label'    => $unitShift['window_label'] ?? 'Shift 1 Siang (06:00 - 18:00 WITA)',
+                'start_time_wita' => $unitShift['start_time_wita'] ?? '06:00 WITA',
+                'end_time_wita'   => $unitShift['end_time_wita'] ?? '18:00 WITA',
+            ];
             if (!empty($cfg['operator_name'])) {
                 $v['master_operator'] = array_merge($v['master_operator'] ?? [], [
                     'name'   => $cfg['operator_name'],
@@ -470,7 +485,7 @@ class CmsV6ProxyController extends Controller
             return strcmp($a['plateNo'], $b['plateNo']);
         });
 
-        return response()->json([
+        $payload = [
             'result'                => 0,
             'total'                 => count($vehicles),
             'available_count'       => $availCount,
@@ -480,7 +495,23 @@ class CmsV6ProxyController extends Controller
             'master_summary'        => $masterSummary,
             'master_sites'          => MasterFleetService::getFullMasterCatalog()['sites'] ?? [],
             'vehicles'              => $vehicles,
-        ]);
+        ];
+
+        $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        // Kompresi gzip langsung agar respons tidak terputus di VPN saat Nginx belum mengaktifkan gzip
+        if ($json !== false && function_exists('gzencode') && str_contains(strtolower((string) $request->header('Accept-Encoding', '')), 'gzip')) {
+            $gz = gzencode($json, 6);
+            if ($gz !== false) {
+                return response($gz, 200, [
+                    'Content-Type'     => 'application/json',
+                    'Content-Encoding' => 'gzip',
+                    'Vary'             => 'Accept-Encoding',
+                    'Content-Length'   => (string) strlen($gz),
+                ]);
+            }
+        }
+
+        return response($json ?: '{}', 200, ['Content-Type' => 'application/json']);
     }
 
     /**

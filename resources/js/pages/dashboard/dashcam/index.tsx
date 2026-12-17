@@ -404,12 +404,14 @@ export default function Page() {
             if (vehicleStatusFilter === 'BREAKDOWN' && !['BREAKDOWN', 'MAINTENANCE'].includes(opSt)) return false;
         }
         if (!vehicleSearchQuery.trim()) return true;
-        const q = vehicleSearchQuery.toLowerCase();
+        const q = vehicleSearchQuery.trim().toLowerCase();
         return (
             v.plateNo.toLowerCase().includes(q) ||
             v.deviceNo.toLowerCase().includes(q) ||
             v.model.toLowerCase().includes(q) ||
-            v.site.toLowerCase().includes(q)
+            v.site.toLowerCase().includes(q) ||
+            (v.type || '').toLowerCase().includes(q) ||
+            (v.type === 'EXCA' && 'excavator'.includes(q))
         );
     });
 
@@ -1682,27 +1684,40 @@ export default function Page() {
         fetchRitasiToday();
         fetchOverspeedLogs();
 
-        // Ambil daftar unit real-time dari server backend
-        fetch('/api/cmsv6/vehicles')
-            .then(r => r.json())
-            .then(data => {
-                if (data.result === 0 && Array.isArray(data.vehicles) && data.vehicles.length > 0) {
-                    if (data.shift_schedule) setShiftSchedules(data.shift_schedule);
-                    if (data.master_summary) setMasterSummary(data.master_summary);
-                    if (data.master_sites) setApiMasterSites(data.master_sites);
-                    setFleet(data.vehicles);
-                    // Prioritaskan unit online dari Site HPA (yang selaras dengan peta rute hauling HPA)
-                    const onlineHpaUnit = data.vehicles.find((v: FleetVehicle) => v.status === 'ONLINE' && v.plateNo.startsWith('HPA'));
-                    const onlineUnit = onlineHpaUnit || data.vehicles.find((v: FleetVehicle) => v.status === 'ONLINE');
-                    if (onlineUnit) {
-                        setSelectedVehicleId(prev => {
-                            const cur = data.vehicles.find((v: FleetVehicle) => v.id === prev);
-                            return (cur && cur.status === 'ONLINE') ? prev : onlineUnit.id;
-                        });
+        // Ambil daftar unit ber-dashcam real-time dari server backend (dengan retry jika koneksi VPN putus)
+        let cancelled = false;
+        let retryTimer: ReturnType<typeof setTimeout> | null = null;
+        const loadDashcamFleet = (attempt = 0) => {
+            fetch('/api/cmsv6/vehicles?dashcam_only=1')
+                .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+                .then(data => {
+                    if (cancelled) return;
+                    if (data.result === 0 && Array.isArray(data.vehicles) && data.vehicles.length > 0) {
+                        if (data.shift_schedule) setShiftSchedules(data.shift_schedule);
+                        if (data.master_summary) setMasterSummary(data.master_summary);
+                        if (data.master_sites) setApiMasterSites(data.master_sites);
+                        setFleet(data.vehicles);
+                        const onlineUnit = data.vehicles.find((v: FleetVehicle) => v.status === 'ONLINE' && (v.site === 'KJA' || v.site === 'BDA'))
+                            || data.vehicles.find((v: FleetVehicle) => v.status === 'ONLINE');
+                        if (onlineUnit) {
+                            setSelectedVehicleId(prev => {
+                                const cur = data.vehicles.find((v: FleetVehicle) => v.id === prev);
+                                return (cur && cur.status === 'ONLINE') ? prev : onlineUnit.id;
+                            });
+                        }
                     }
-                }
-            })
-            .catch(() => {});
+                })
+                .catch(() => {
+                    if (!cancelled && attempt < 5) {
+                        retryTimer = setTimeout(() => loadDashcamFleet(attempt + 1), 2500);
+                    }
+                });
+        };
+        loadDashcamFleet();
+        return () => {
+            cancelled = true;
+            if (retryTimer) clearTimeout(retryTimer);
+        };
     }, []);
 
     // ── POLLING DATA GPS TIAP 5 DETIK SETELAH JSESSION TERSEDIA ──
@@ -1715,7 +1730,7 @@ export default function Page() {
                 const yesterday = new Date(now.getTime() - 72 * 60 * 60 * 1000);
                 const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
 
-                const res = await fetch(`/api/cmsv6/track?begintime=${encodeURIComponent(fmt(yesterday))}&endtime=${encodeURIComponent(fmt(now))}&page=1&records=1`);
+                const res = await fetch(`/api/cmsv6/track?devIdno=${encodeURIComponent(activeDeviceId)}&begintime=${encodeURIComponent(fmt(yesterday))}&endtime=${encodeURIComponent(fmt(now))}&page=1&records=1`);
                 const data = await res.json();
 
                 if (data.result === 0 && data.tracks?.length > 0) {

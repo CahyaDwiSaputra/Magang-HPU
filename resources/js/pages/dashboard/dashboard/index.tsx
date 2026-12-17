@@ -360,7 +360,7 @@ export default function GpsTrackingPage() {
     const [selectedSite, setSelectedSite] = useState<string>('ALL');
     const hookMasterSites = useMasterSites();
     const [statusFilter, setStatusFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'WORKING' | 'STANDBY' | 'BREAKDOWN'>('ALL');
-    const [typeFilter, setTypeFilter] = useState<'ALL' | 'MAIN' | 'GENERAL'>('ALL');
+    const [typeFilter, setTypeFilter] = useState<'ALL' | 'MAIN' | 'EXCA' | 'GENERAL'>('ALL');
     const [searchQuery, setSearchQuery] = useState<string>('');
     const [selectedVehicleId, setSelectedVehicleId] = useState<string>('HPA-DT47103VV');
     const [hasExplicitUnitSelection, setHasExplicitUnitSelection] = useState<boolean>(false);
@@ -425,13 +425,18 @@ export default function GpsTrackingPage() {
             .catch(() => {});
     }, [selectedSite]);
 
-    // Ambil data armada lengkap & status real-time langsung dari server CMSV6 HPU (10.10.0.33) + polling tiap 5 detik
+    // Ambil data armada lengkap & status real-time langsung dari server CMSV6 HPU (10.10.0.33)
     useEffect(() => {
         let isInitialLoad = true;
+        let inFlight = false;
+        let cancelled = false;
         const fetchVehicles = () => {
+            if (inFlight || cancelled) return;
+            inFlight = true;
             fetch('/api/cmsv6/vehicles')
-                .then(res => res.json())
+                .then(res => res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`)))
                 .then(data => {
+                    if (cancelled) return;
                     if (data.result === 0 && Array.isArray(data.vehicles) && data.vehicles.length > 0) {
                         if (data.shift_schedule) setShiftSchedules(data.shift_schedule);
                         if (data.master_summary) setMasterSummary(data.master_summary);
@@ -452,12 +457,16 @@ export default function GpsTrackingPage() {
                         }
                     }
                 })
-                .catch(() => {});
+                .catch(() => {})
+                .finally(() => { inFlight = false; });
         };
 
         fetchVehicles();
-        const interval = setInterval(fetchVehicles, 5000);
-        return () => clearInterval(interval);
+        const interval = setInterval(fetchVehicles, 15000);
+        return () => {
+            cancelled = true;
+            clearInterval(interval);
+        };
     }, []);
 
     const statusCounts = useMemo(() => {
@@ -728,14 +737,16 @@ export default function GpsTrackingPage() {
             if (statusFilter === 'WORKING' && !['WORKING', 'TRAVEL_ISI', 'TRAVEL_KOSONG'].includes(unit.status)) return false;
             if (statusFilter === 'STANDBY' && !['STANDBY', 'IDLING', 'PARKED', 'ISOMA', 'CHANGE_SHIFT'].includes(unit.status)) return false;
             if (statusFilter === 'BREAKDOWN' && !['BREAKDOWN', 'MAINTENANCE'].includes(unit.status)) return false;
-            if (typeFilter !== 'ALL' && unit.category !== typeFilter) return false;
+            if (typeFilter === 'EXCA' && unit.type !== 'EXCA') return false;
+            if (typeFilter !== 'ALL' && typeFilter !== 'EXCA' && unit.category !== typeFilter) return false;
             if (searchQuery.trim()) {
-                const q = searchQuery.toLowerCase();
+                const q = searchQuery.trim().toLowerCase();
                 const matchName = unit.unitCode.toLowerCase().includes(q) || unit.plateNo.toLowerCase().includes(q);
                 const matchOp = unit.operator.name.toLowerCase().includes(q) || unit.operator.nik.includes(q);
                 const matchModel = unit.model.toLowerCase().includes(q);
                 const matchDev = unit.deviceNo.includes(q);
-                return matchName || matchOp || matchModel || matchDev;
+                const matchType = unit.type.toLowerCase().includes(q) || (unit.type === 'EXCA' && 'excavator'.includes(q));
+                return matchName || matchOp || matchModel || matchDev || matchType;
             }
             return true;
         });
@@ -971,39 +982,25 @@ export default function GpsTrackingPage() {
 
                             {/* Type Filter Tabs */}
                             <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-[11px] font-medium">
-                                <button
-                                    type="button"
-                                    onClick={() => setTypeFilter('ALL')}
-                                    className={`flex-1 py-1 rounded text-center transition cursor-pointer text-xs ${
-                                        typeFilter === 'ALL'
-                                            ? 'bg-white text-gray-900 shadow-xs font-bold'
-                                            : 'text-gray-500 hover:text-gray-900'
-                                    }`}
-                                >
-                                    Semua
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setTypeFilter('MAIN')}
-                                    className={`flex-1 py-1 rounded text-center transition cursor-pointer text-xs ${
-                                        typeFilter === 'MAIN'
-                                            ? 'bg-white text-gray-900 shadow-xs font-bold'
-                                            : 'text-gray-500 hover:text-gray-900'
-                                    }`}
-                                >
-                                    Main Unit
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setTypeFilter('GENERAL')}
-                                    className={`flex-1 py-1 rounded text-center transition cursor-pointer text-xs ${
-                                        typeFilter === 'GENERAL'
-                                            ? 'bg-white text-gray-900 shadow-xs font-bold'
-                                            : 'text-gray-500 hover:text-gray-900'
-                                    }`}
-                                >
-                                    Support
-                                </button>
+                                {([
+                                    ['ALL', 'Semua'],
+                                    ['MAIN', 'Main'],
+                                    ['EXCA', 'Exca'],
+                                    ['GENERAL', 'Support'],
+                                ] as const).map(([key, label]) => (
+                                    <button
+                                        key={key}
+                                        type="button"
+                                        onClick={() => setTypeFilter(key)}
+                                        className={`flex-1 py-1 rounded text-center transition cursor-pointer text-xs ${
+                                            typeFilter === key
+                                                ? 'bg-white text-gray-900 shadow-xs font-bold'
+                                                : 'text-gray-500 hover:text-gray-900'
+                                        }`}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
                             </div>
 
                             {/* Equipment List with Checkbox & GPS Tracking Icon */}
