@@ -140,7 +140,8 @@ export type GpsVehicle = {
     telemetry: {
         speed: number;
         fuelCons: number;
-        cycleTimeMinutes: number;
+        cycleTimeMinutes: number | null;
+        distanceKm?: number | null;
         hourMeter: number;
         tripProgress: number;
         totalRit: number;
@@ -172,7 +173,7 @@ const OPERATOR_POOL = [
 ];
 
 export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
-    const isExca = cv.type === 'EXCA' || cv.id.startsWith('EX') || (cv.model && cv.model.toUpperCase().includes('PC')) || (cv.equipment_id && String(cv.equipment_id).startsWith('EX'));
+    const isExca = cv.type === 'EXCA' || (!cv.type && /^EX\d/i.test(String(cv.id || ''))) || (cv.model && cv.model.toUpperCase().includes('PC') && cv.type !== 'DT') || (cv.equipment_id && String(cv.equipment_id).startsWith('EX') && cv.type !== 'DT');
     const isHd = cv.type === 'HD' || cv.id.startsWith('HD') || (cv.model && (cv.model.includes('777') || cv.model.includes('785')));
     const eqCat = String(cv.equipment_category || '');
     const isMain = eqCat
@@ -207,18 +208,18 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
 
     const lat = (typeof cv.latitude === 'number' && !isNaN(cv.latitude) && cv.latitude !== 0) 
         ? cv.latitude 
-        : (site.includes('BDA') ? -1.135000 + ((devNum % 30) - 15) * 0.001 : 2.052100 + ((devNum % 30) - 15) * 0.001);
+        : (site.includes('BDA') ? -1.135000 : site.includes('KJA') ? 1.845000 : 2.025000) + ((devNum % 30) - 15) * 0.001;
     const lng = (typeof cv.longitude === 'number' && !isNaN(cv.longitude) && cv.longitude !== 0) 
         ? cv.longitude 
-        : (site.includes('BDA') ? 114.920000 + ((devNum % 30) - 15) * 0.001 : 117.214500 + ((devNum % 30) - 15) * 0.001);
+        : (site.includes('BDA') ? 114.920000 : site.includes('KJA') ? 117.268000 : 117.125000) + ((devNum % 30) - 15) * 0.001;
 
     const speed = cv.speed !== undefined ? cv.speed : 0;
     const model = cv.model || 'Dump Truck Hauling';
     const simper = isExca ? 'SIMPER B2 Alat Berat (PC2000)' : (isHd ? 'SIMPER B2 Umum (CAT 777)' : `SIMPER B2 Umum (${model})`);
     const isJettyOrPortZone = /jetty|pelabuhan|port|\brom\b/i.test(String(cv.active_geofence?.name || cv.pit_location || ''));
-    const rawMat = isJettyOrPortZone
+    const rawMat = (isJettyOrPortZone || site === 'BDA' || site === 'KJA')
         ? 'COAL'
-        : String(cv.material || ((site === 'BDA' || cv.id.includes('COAL')) ? 'COAL' : 'OB')).toUpperCase();
+        : String(cv.material || (cv.id.includes('COAL') ? 'COAL' : 'OB')).toUpperCase();
     const loadType: MaterialType = (['OB', 'COAL', 'MUD', 'LIMONIT', 'SAPROLIT', 'TOP SOIL'].includes(rawMat) ? rawMat : 'OB') as MaterialType;
     const haulingStage = cv.hauling_stage || (status === 'TRAVEL_ISI' ? 'TRAVEL_ISI' : status === 'TRAVEL_KOSONG' ? 'TRAVEL_KOSONG' : status === 'IDLING' ? 'IDLING' : isExca && status === 'WORKING' ? 'LOADING' : 'IDLE');
     const shiftInfo = cv.active_shift;
@@ -292,7 +293,8 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
         telemetry: {
             speed: speed,
             fuelCons: Math.round((35 + (devNum % 35)) * 10) / 10,
-            cycleTimeMinutes: Math.round((19 + (devNum % 8)) * 10) / 10,
+            cycleTimeMinutes: cv.cycle_time_minutes !== undefined && cv.cycle_time_minutes !== null ? Number(cv.cycle_time_minutes) : null,
+            distanceKm: cv.distance_km_shift !== undefined && cv.distance_km_shift !== null ? Number(cv.distance_km_shift) : null,
             hourMeter: Math.round((4500 + (devNum * 4.2)) * 10) / 10,
             tripProgress: haulingStage === 'LOADING' ? 15 : haulingStage === 'TRAVEL_ISI' ? 50 : haulingStage === 'DUMPING' ? 75 : haulingStage === 'TRAVEL_KOSONG' ? 92 : 0,
             totalRit: Number(cv.ritasi_today ?? 0),
@@ -709,8 +711,10 @@ export default function GpsTrackingPage() {
                 setMapCenter([firstUnit.telemetry.latitude, firstUnit.telemetry.longitude]);
             } else if (selectedSite === 'BDA') {
                 setMapCenter([-1.119625, 115.020731]);
+            } else if (selectedSite === 'KJA') {
+                setMapCenter([1.845000, 117.268000]);
             } else if (selectedSite === 'HPA') {
-                setMapCenter([2.045000, 117.200000]);
+                setMapCenter([2.025000, 117.125000]);
             }
         }
     }, [selectedSite, fleet]);
@@ -747,8 +751,10 @@ export default function GpsTrackingPage() {
             : (analytics?.ritasi_plan_vs_actual?.actual ?? scoped.reduce((acc, u) => acc + (u.telemetry.totalRit || 0), 0));
         const avgCycle = hasExplicitUnitSelection && selectedUnit
             ? selectedUnit.telemetry.cycleTimeMinutes
-            : (analytics?.cycle_time?.total_minutes ?? Math.round((scoped.reduce((a, u) => a + (u.telemetry.cycleTimeMinutes || 20), 0) / Math.max(1, scoped.length)) * 10) / 10);
-        const avgDist = hasExplicitUnitSelection && selectedUnit ? 8.4 : 8.4;
+            : ((analytics?.cycle_time?.sample_count ?? 0) > 0 ? analytics.cycle_time.total_minutes : null);
+        const avgDist = hasExplicitUnitSelection && selectedUnit
+            ? (selectedUnit.telemetry.distanceKm ?? null)
+            : (analytics?.cycle_time?.avg_distance_km ?? null);
         const movingUnits = scoped.filter(u => (u.telemetry.speed || 0) > 0);
         const avgSpeed = movingUnits.length > 0
             ? Math.round(movingUnits.reduce((a, u) => a + u.telemetry.speed, 0) / movingUnits.length)
@@ -1250,9 +1256,19 @@ export default function GpsTrackingPage() {
                                             data={haulingRoutes}
                                             styleCallback={(feature: any) => {
                                                 const featName = (feature?.properties?.name || '').toUpperCase();
+                                                const featSite = (feature?.properties?.site || '').toUpperCase();
+                                                const matchSite =
+                                                    selectedSite === 'ALL' ||
+                                                    (featSite !== '' && featSite === selectedSite) ||
+                                                    (selectedSite === 'BDA' && featName.includes('BDA')) ||
+                                                    (selectedSite === 'KJA' && (featName.includes('KJA') || featName.includes('TAMBANG'))) ||
+                                                    (selectedSite === 'HPA' && featName.includes('HPA'));
+                                                if (!matchSite) {
+                                                    return { stroke: 'transparent', strokeWidth: 0, fill: 'none' };
+                                                }
                                                 let strokeColor = '#F59E0B';
                                                 if (featName.includes('BDA')) strokeColor = '#EA580C';
-                                                if (featName.includes('TAMBANG UTAMA')) strokeColor = '#3B82F6';
+                                                if (featName.includes('TAMBANG UTAMA') || featName.includes('KJA')) strokeColor = '#3B82F6';
                                                 return {
                                                     stroke: strokeColor,
                                                     strokeWidth: 4,
@@ -1414,13 +1430,17 @@ export default function GpsTrackingPage() {
                                 </div>
                                 <div className="bg-amber-50/80 border border-amber-200/70 rounded-xl p-3">
                                     <div className="text-[10px] font-bold text-slate-500 uppercase">CYCLE TIME</div>
-                                    <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.avgCycle} <span className="text-xs font-bold text-slate-500">menit</span></div>
-                                    <div className="text-[10px] text-amber-800 font-semibold mt-0.5">Target: 24 menit</div>
+                                    <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.avgCycle !== null ? kpiSummary.avgCycle : '-'} <span className="text-xs font-bold text-slate-500">menit</span></div>
+                                    <div className="text-[10px] text-amber-800 font-semibold mt-0.5">
+                                        {selectedSite === 'BDA' || selectedSite === 'KJA'
+                                            ? `Aktual GPS (${analytics?.cycle_time?.sample_count ?? 0} rit) • Plan 3 rit/shift`
+                                            : 'Target: 24 menit'}
+                                    </div>
                                 </div>
                                 <div className="bg-teal-50/80 border border-teal-200/70 rounded-xl p-3">
                                     <div className="text-[10px] font-bold text-slate-500 uppercase">JARAK RATA-RATA</div>
-                                    <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.avgDist} <span className="text-xs font-bold text-slate-500">km</span></div>
-                                    <div className="text-[10px] text-slate-500 font-semibold mt-0.5">per Ritasi • {activeShift.short_label}</div>
+                                    <div className="text-xl font-black text-slate-900 mt-0.5">{kpiSummary.avgDist !== null ? kpiSummary.avgDist : '-'} <span className="text-xs font-bold text-slate-500">km</span></div>
+                                    <div className="text-[10px] text-slate-500 font-semibold mt-0.5">per Ritasi (PP) • {activeShift.short_label}</div>
                                 </div>
                                 <div className="bg-indigo-50/80 border border-indigo-200/70 rounded-xl p-3">
                                     <div className="text-[10px] font-bold text-slate-500 uppercase">KECEPATAN RATA-RATA</div>
@@ -1769,36 +1789,22 @@ export default function GpsTrackingPage() {
                                 </div>
 
                                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
-                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
-                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Loading (LT)</div>
-                                        <div className="text-sm font-extrabold text-slate-900 font-mono mt-0.5">
-                                            {analytics?.cycle_time?.loading_time_sec ?? 180}s
+                                    {([
+                                        ['Loading (LT)', analytics?.cycle_time?.loading_time_sec, 'text-slate-900'],
+                                        ['Travel Isi (TLT)', analytics?.cycle_time?.travel_load_time_sec, 'text-blue-700'],
+                                        ['Dumping (DT)', analytics?.cycle_time?.dumping_time_sec, 'text-slate-900'],
+                                        ['Travel Kosong (TET)', analytics?.cycle_time?.travel_empty_time_sec, 'text-emerald-700'],
+                                        ['Spotting (ST)', analytics?.cycle_time?.spotting_time_sec, 'text-slate-700'],
+                                    ] as const).map(([label, sec, colorCls]) => (
+                                        <div key={label} className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
+                                            <div className="text-[9px] font-bold text-slate-400 uppercase">{label}</div>
+                                            <div className={`text-sm font-extrabold font-mono mt-0.5 ${colorCls}`}>
+                                                {(analytics?.cycle_time?.sample_count ?? 0) > 0 && sec !== undefined && sec !== null
+                                                    ? (Number(sec) >= 120 ? `${(Number(sec) / 60).toFixed(1)} mnt` : `${Math.round(Number(sec))}s`)
+                                                    : '-'}
+                                            </div>
                                         </div>
-                                    </div>
-                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
-                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Travel Isi (TLT)</div>
-                                        <div className="text-sm font-extrabold text-blue-700 font-mono mt-0.5">
-                                            {analytics?.cycle_time?.travel_load_time_sec ?? 480}s
-                                        </div>
-                                    </div>
-                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
-                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Dumping (DT)</div>
-                                        <div className="text-sm font-extrabold text-slate-900 font-mono mt-0.5">
-                                            {analytics?.cycle_time?.dumping_time_sec ?? 90}s
-                                        </div>
-                                    </div>
-                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
-                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Travel Kosong (TET)</div>
-                                        <div className="text-sm font-extrabold text-emerald-700 font-mono mt-0.5">
-                                            {analytics?.cycle_time?.travel_empty_time_sec ?? 420}s
-                                        </div>
-                                    </div>
-                                    <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2">
-                                        <div className="text-[9px] font-bold text-slate-400 uppercase">Spotting (ST)</div>
-                                        <div className="text-sm font-extrabold text-slate-700 font-mono mt-0.5">
-                                            {analytics?.cycle_time?.spotting_time_sec ?? 35}s
-                                        </div>
-                                    </div>
+                                    ))}
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">

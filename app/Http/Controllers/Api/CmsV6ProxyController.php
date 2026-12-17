@@ -120,23 +120,13 @@ class CmsV6ProxyController extends Controller
      */
     public function vehicles(): JsonResponse
     {
-        $baseFleetFile = storage_path('app/cmsv6_base_fleet.json');
-        if (file_exists($baseFleetFile)) {
-            $vehicles = json_decode(file_get_contents($baseFleetFile), true) ?: [];
-        } else {
+        $client = new \App\Services\CmsV6Client(15);
+        $vehicles = \App\Services\CmsV6Client::loadBaseFleet();
+        if (empty($vehicles)) {
             $vehicles = [
                 ['id' => 'HPA-CWR-DT44123XC', 'plateNo' => 'HPA-CWR-DT44123XC', 'deviceNo' => '240078921470', 'type' => 'DT', 'site' => 'HPA', 'model' => 'Dump Truck Hauling (44123XC)'],
-                ['id' => 'HPA-CWR-DT44121XC', 'plateNo' => 'HPA-CWR-DT44121XC', 'deviceNo' => '240078921678', 'type' => 'DT', 'site' => 'HPA', 'model' => 'Dump Truck Hauling (44121XC)'],
-                ['id' => 'HPA-DT49109MB', 'plateNo' => 'HPA-DT49109MB', 'deviceNo' => '240078916025', 'type' => 'DT', 'site' => 'HPA', 'model' => 'Dump Truck Hauling (49109MB)'],
-                ['id' => 'BDA-DT41107VV-RU-225', 'plateNo' => 'BDA-DT41107VV (RU-225)', 'deviceNo' => '240078740672', 'type' => 'DT', 'site' => 'BDA', 'model' => 'Dump Truck RU-225'],
-                ['id' => 'HPA-DT47101VV', 'plateNo' => 'HPA-DT47101VV', 'deviceNo' => '240078735201', 'type' => 'DT', 'site' => 'HPA', 'model' => 'Dump Truck Hauling (47101)'],
-                ['id' => 'HPA-DT47109VV', 'plateNo' => 'HPA-DT47109VV', 'deviceNo' => '240078734998', 'type' => 'DT', 'site' => 'HPA', 'model' => 'Dump Truck Hauling (47109)'],
-                ['id' => 'HPA-DT47103VV', 'plateNo' => 'HPA-DT47103VV', 'deviceNo' => '240078735110', 'type' => 'DT', 'site' => 'HPA', 'model' => 'Dump Truck Hauling (47103)'],
-                ['id' => 'HPA-DT47106VV', 'plateNo' => 'HPA-DT47106VV', 'deviceNo' => '240078734980', 'type' => 'DT', 'site' => 'HPA', 'model' => 'Dump Truck Hauling (47106)'],
-                ['id' => 'KDA-FT40003MB', 'plateNo' => 'KDA-FT40003MB', 'deviceNo' => '240079658477', 'type' => 'FT', 'site' => 'HPA', 'model' => 'Fuel Truck 40,000L'],
-                ['id' => 'KIA-DT42101VV-HAUL', 'plateNo' => 'KIA-DT42101VV (HAUL)', 'deviceNo' => '240079676909', 'type' => 'DT', 'site' => 'BDA', 'model' => 'Dump Truck Hauling (42101)'],
-                ['id' => 'KJA-DT49115MB-HAUL', 'plateNo' => 'KJA-DT49115MB (HAUL)', 'deviceNo' => '240079636952', 'type' => 'DT', 'site' => 'HPA', 'model' => 'Dump Truck Hauling (49115)'],
-                ['id' => 'BDA-DT41110VV-RU-230', 'plateNo' => 'BDA-DT41110VV (RU-230)', 'deviceNo' => '240078740557', 'type' => 'DT', 'site' => 'BDA', 'model' => 'Dump Truck RU-230']
+                ['id' => 'BDA-DT41107VV-RU-225', 'plateNo' => 'BDA-DT41107VV-RU-225', 'deviceNo' => '240078740672', 'type' => 'DT', 'site' => 'BDA', 'model' => 'Dump Truck RU-225'],
+                ['id' => 'KJA-EX20121KM-COAL', 'plateNo' => 'KJA-EX20121KM-COAL', 'deviceNo' => '240079375494', 'type' => 'EXCA', 'site' => 'KJA', 'model' => 'Mining Excavator'],
             ];
         }
 
@@ -147,44 +137,28 @@ class CmsV6ProxyController extends Controller
         $masterSummary  = $mergedFleet['master_summary'];
 
         // Ambil status real-time langsung dari server CMSV6 HPU Monitoring (10.10.0.33:8088)
-        $statusMap = Cache::remember('cmsv6_online_map_v6', 45, function() use ($vehicles) {
+        $statusMap = Cache::remember('cmsv6_online_map_v6', 45, function() use ($vehicles, $client) {
             $map = [];
             $devIds = array_values(array_filter(
                 array_column($vehicles, 'deviceNo'),
                 fn($d) => $d && !str_starts_with((string) $d, 'NO-DEV-')
             ));
-            
-            // 1. Batch query device status (GPS, speed, online, s1 ACC/Engine, lc odometer, ft fuel, gd satellites) in chunks of 50
-            if (!empty($devIds)) {
-                $chunks = array_chunk($devIds, 50);
-                foreach ($chunks as $chunk) {
-                    $batchStr = implode(',', $chunk);
-                    $stRes = $this->callWithRetry('/808gps/StandardApiAction_getDeviceStatus.action', [
-                        'devIdno' => $batchStr
-                    ]);
-                    if (($stRes['result'] ?? -1) === 0 && isset($stRes['status']) && is_array($stRes['status'])) {
-                        foreach ($stRes['status'] as $st) {
-                            $id = $st['id'] ?? '';
-                            if ($id) {
-                                $s1 = (int) ($st['s1'] ?? 0);
-                                $s2 = (int) ($st['s2'] ?? 0);
-                                $map[$id] = [
-                                    'ol'         => ($st['ol'] ?? 0) == 1,
-                                    'sp'         => ($st['sp'] ?? 0) / 10.0,
-                                    'gt'         => $st['gt'] ?? null,
-                                    'lat'        => isset($st['lat']) ? $st['lat'] / 1000000.0 : null,
-                                    'lng'        => isset($st['lng']) ? $st['lng'] / 1000000.0 : null,
-                                    'heading'    => (int) ($st['hx'] ?? 0),
-                                    'engine_on'  => ($s1 & 1) === 1,
-                                    'pto_on'     => ($s2 & 1) === 1,
-                                    'fuel'       => (float) ($st['ft'] ?? 0),
-                                    'odometer'   => round(((float) ($st['lc'] ?? 0)) / 1000.0, 2),
-                                    'satellites' => (int) ($st['gd'] ?? 0),
-                                ];
-                            }
-                        }
-                    }
-                }
+            foreach ($client->getDeviceStatusBatch($devIds) as $id => $st) {
+                $s1 = (int) ($st['s1'] ?? 0);
+                $s2 = (int) ($st['s2'] ?? 0);
+                $map[$id] = [
+                    'ol'         => ($st['ol'] ?? 0) == 1,
+                    'sp'         => ($st['sp'] ?? 0) / 10.0,
+                    'gt'         => $st['gt'] ?? null,
+                    'lat'        => isset($st['lat']) ? $st['lat'] / 1000000.0 : null,
+                    'lng'        => isset($st['lng']) ? $st['lng'] / 1000000.0 : null,
+                    'heading'    => (int) ($st['hx'] ?? 0),
+                    'engine_on'  => ($s1 & 1) === 1,
+                    'pto_on'     => ($s2 & 1) === 1,
+                    'fuel'       => (float) ($st['ft'] ?? 0),
+                    'odometer'   => round(((float) ($st['lc'] ?? 0)) / 1000.0, 2),
+                    'satellites' => (int) ($st['gd'] ?? 0),
+                ];
             }
             return $map;
         });
@@ -192,11 +166,28 @@ class CmsV6ProxyController extends Controller
         // Muat geofences operasional & konfigurasi unit (Slide 22-28) untuk status otomatis & manual
         $opGeofences = Cache::remember('hpu_op_geofences_v1', 60, function () {
             try {
-                return \App\Models\Geofence::where('type', '!=', 'road')->get(['id', 'name', 'type', 'latitude', 'longitude', 'radius', 'material', 'site'])->toArray();
+                $rows = \App\Models\Geofence::where('type', '!=', 'road')->get(['id', 'name', 'type', 'latitude', 'longitude', 'radius', 'material', 'site', 'geometry_type', 'coordinates_json'])->toArray();
+                return \App\Services\RitasiCycleService::prepareGeofences($rows);
             } catch (\Throwable $e) {
                 return [];
             }
         });
+
+        // Posisi terkini excavator per site untuk deteksi loading berbasis kedekatan (proximity <= 250m)
+        $excavatorsBySite = [];
+        foreach ($vehicles as $ev) {
+            if (($ev['type'] ?? '') !== 'EXCA') continue;
+            $eDev = (string) ($ev['deviceNo'] ?? '');
+            $eSt = $statusMap[$eDev] ?? null;
+            if (!$eSt || empty($eSt['lat']) || empty($eSt['lng'])) continue;
+            $eSite = strtoupper((string) ($ev['site'] ?? 'HPA'));
+            $excavatorsBySite[$eSite][] = [
+                'unit_code' => $ev['id'] ?? $eDev,
+                'lat'       => (float) $eSt['lat'],
+                'lng'       => (float) $eSt['lng'],
+                'points'    => [],
+            ];
+        }
 
         $unitConfigsPath = storage_path('app/unit_configs.json');
         $unitConfigs = file_exists($unitConfigsPath) ? (json_decode(file_get_contents($unitConfigsPath), true) ?: []) : [];
@@ -213,24 +204,38 @@ class CmsV6ProxyController extends Controller
             'ALL' => MasterFleetService::resolveActiveShift('HPA'),
             'HPA' => MasterFleetService::resolveActiveShift('HPA'),
             'BDA' => MasterFleetService::resolveActiveShift('BDA'),
+            'KJA' => MasterFleetService::resolveActiveShift('KJA'),
         ];
 
-        // Hitung ritasi aktual pada shift aktif per device_id / unit_code
-        $shiftRitCounts = [];
+        // Hitung ritasi & cycle time aktual pada shift aktif per device_id / unit_code (memperhitungkan timezone site WIB vs WITA)
+        $shiftLogsRaw = collect();
+        $appTz = (string) config('app.timezone', 'UTC');
         try {
-            $shiftStart = MasterFleetService::currentShiftStartAt('HPA');
-            $shiftLogs = \App\Models\RitasiLog::where('entered_at', '>=', $shiftStart->copy()->timezone(config('app.timezone', 'UTC')))
-                ->get(['device_id', 'unit_code']);
-            foreach ($shiftLogs as $rl) {
-                if (!empty($rl->device_id)) {
-                    $shiftRitCounts[$rl->device_id] = ($shiftRitCounts[$rl->device_id] ?? 0) + 1;
-                }
-                if (!empty($rl->unit_code)) {
-                    $shiftRitCounts[$rl->unit_code] = ($shiftRitCounts[$rl->unit_code] ?? 0) + 1;
-                }
-            }
+            $earliestShiftUtc = min(
+                MasterFleetService::currentShiftStartAt('HPA')->timezone('UTC')->timestamp,
+                MasterFleetService::currentShiftStartAt('BDA')->timezone('UTC')->timestamp
+            );
+            $shiftLogsRaw = \App\Models\RitasiLog::where('entered_at', '>=', \Carbon\Carbon::createFromTimestampUTC($earliestShiftUtc)->timezone($appTz))
+                ->get(['device_id', 'unit_code', 'entered_at', 'cycle_time_minutes', 'distance_km', 'status']);
         } catch (\Throwable $e) {
         }
+        $shiftStatsByKey = [];
+        foreach ($shiftLogsRaw as $rl) {
+            $tsUtc = $rl->entered_at ? $rl->entered_at->copy()->timezone('UTC')->timestamp : 0;
+            foreach (array_unique(array_filter([(string) $rl->device_id, (string) $rl->unit_code])) as $k) {
+                $shiftStatsByKey[$k][] = [
+                    'ts'     => $tsUtc,
+                    'ct'     => $rl->cycle_time_minutes !== null ? (float) $rl->cycle_time_minutes : null,
+                    'dist'   => $rl->distance_km !== null ? (float) $rl->distance_km : null,
+                    'status' => (string) $rl->status,
+                ];
+            }
+        }
+        $shiftStartUtcBySite = [
+            'HPA' => MasterFleetService::currentShiftStartAt('HPA')->timezone('UTC')->timestamp,
+            'BDA' => MasterFleetService::currentShiftStartAt('BDA')->timezone('UTC')->timestamp,
+            'KJA' => MasterFleetService::currentShiftStartAt('KJA')->timezone('UTC')->timestamp,
+        ];
 
         $availCount = 0;
         $lostCount  = 0;
@@ -298,6 +303,7 @@ class CmsV6ProxyController extends Controller
             $idlingMin   = $elog ? (int) round(($elog['idling_sec'] ?? 0) / 60) : 0;
             $workingMin  = max(0, $engineOnMin - $idlingMin);
 
+            $hasRegisteredDev = empty($v['master_only']) && $devId !== '' && !str_starts_with((string) $devId, 'NO-DEV-');
             if ($isOnline) {
                 // Unit sedang online dan streaming video HD live tersedia
                 $v['dashcam_status']       = 'AVAILABLE';
@@ -306,7 +312,7 @@ class CmsV6ProxyController extends Controller
                 $v['is_registered']        = true;
                 $v['has_dashcam']          = true;
                 $availCount++;
-            } elseif (!empty($lastSeen) && $lastSeen !== 'Never') {
+            } elseif ((!empty($lastSeen) && $lastSeen !== 'Never') || $hasRegisteredDev) {
                 // Unit memiliki hardware MDVR terdaftar di CMSV6, namun sedang offline / sinyal putus
                 $v['dashcam_status']       = 'LOST_CONNECTION';
                 $v['dashcam_status_label'] = 'Lost Connection';
@@ -324,18 +330,18 @@ class CmsV6ProxyController extends Controller
                 $notAvailCount++;
             }
 
-            // Evaluasi geofence aktif & state siklus ritasi (Slide 25)
+            // Evaluasi geofence aktif (poligon + radius) & kedekatan excavator batubara
             $activeZone = null;
+            $nearExcavator = null;
             if ($lat !== null && $lng !== null && $lat != 0 && $lng != 0) {
                 foreach ($opGeofences as $gf) {
-                    $dLat = deg2rad(((float) $gf['latitude']) - $lat);
-                    $dLng = deg2rad(((float) $gf['longitude']) - $lng);
-                    $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat)) * cos(deg2rad((float) $gf['latitude'])) * sin($dLng / 2) ** 2;
-                    $dist = 6371000 * 2 * atan2(sqrt($a), sqrt(1 - $a));
-                    if ($dist <= (float) ($gf['radius'] ?: 150)) {
+                    if (\App\Services\RitasiCycleService::isInsideGeofence($lat, $lng, $gf)) {
                         $activeZone = $gf;
                         break;
                     }
+                }
+                if (($v['type'] ?? '') !== 'EXCA' && !empty($excavatorsBySite[$unitSite])) {
+                    $nearExcavator = \App\Services\RitasiCycleService::findNearestExcavator($lat, $lng, $nowTs, $excavatorsBySite[$unitSite]);
                 }
             }
 
@@ -345,11 +351,13 @@ class CmsV6ProxyController extends Controller
             if (!empty($cfg['manual_status']) && $cfg['manual_status'] !== 'AUTO') {
                 $opStatus = strtoupper($cfg['manual_status']);
             } elseif ($isOnline) {
-                $isExca = ($v['type'] ?? '') === 'EXCA' || str_starts_with((string) $unitId, 'EX');
-                if ($activeZone && ($activeZone['type'] ?? '') === 'loading' && $speed <= 2 && $engineOn) {
+                $isExca = ($v['type'] ?? '') === 'EXCA';
+                $isAtLoading = ($activeZone && ($activeZone['type'] ?? '') === 'loading') || (!$isExca && $nearExcavator !== null);
+                $isAtDumping = $activeZone && \App\Services\RitasiCycleService::isCoalDumpingZone($activeZone, $unitSite);
+                if ($isAtLoading && $speed <= 2 && $engineOn) {
                     $haulingStage = 'LOADING';
-                    $opStatus = $isExca ? 'WORKING' : 'WORKING';
-                } elseif ($activeZone && ($activeZone['type'] ?? '') === 'dumping' && $engineOn) {
+                    $opStatus = 'WORKING';
+                } elseif ($isAtDumping && $engineOn) {
                     $haulingStage = 'DUMPING';
                     $opStatus = 'TRAVEL_ISI';
                 } elseif ($speed > 2 && $engineOn) {
@@ -399,7 +407,17 @@ class CmsV6ProxyController extends Controller
                 $activeZone['name'] ?? ($cfg['pit_location'] ?? null),
                 $cfg['material'] ?? ($activeZone['material'] ?? (str_contains((string) $unitId, 'COAL') ? 'COAL' : null))
             );
-            $v['ritasi_today']        = (int) ($shiftRitCounts[$devId] ?? ($shiftRitCounts[$unitId] ?? ($shiftRitCounts[$v['plateNo'] ?? ''] ?? 0)));
+            if (!isset($shiftStartUtcBySite[$unitSite])) {
+                $shiftStartUtcBySite[$unitSite] = MasterFleetService::currentShiftStartAt($unitSite)->timezone('UTC')->timestamp;
+            }
+            $uShiftStartUtc = $shiftStartUtcBySite[$unitSite];
+            $uLogs = $shiftStatsByKey[$devId] ?? ($shiftStatsByKey[$unitId] ?? ($shiftStatsByKey[$v['plateNo'] ?? ''] ?? []));
+            $uShiftLogs = array_values(array_filter($uLogs, fn($r) => $r['ts'] >= $uShiftStartUtc));
+            $uCompleted = array_values(array_filter($uShiftLogs, fn($r) => $r['status'] === 'completed' && $r['ct'] !== null));
+            $v['ritasi_today']        = count($uShiftLogs);
+            $v['cycle_time_minutes']  = !empty($uCompleted) ? round(array_sum(array_column($uCompleted, 'ct')) / count($uCompleted), 1) : null;
+            $v['distance_km_shift']   = !empty($uCompleted) ? round(array_sum(array_column($uCompleted, 'dist')) / count($uCompleted), 1) : null;
+            $v['nearest_excavator']   = $nearExcavator;
             $v['plan_rit_shift']      = MasterFleetService::PLAN_RIT_PER_UNIT_SHIFT;
             $v['submaterial']         = $cfg['submaterial'] ?? null;
             $v['pit_location']        = $cfg['pit_location'] ?? ($activeZone['name'] ?? null);
@@ -895,13 +913,18 @@ class CmsV6ProxyController extends Controller
      */
     public function trackDetail(Request $request): JsonResponse
     {
-        $data = $this->callWithRetry('/808gps/StandardApiAction_queryTrackDetail.action', [
-            'devIdno'     => $this->deviceId,
+        $params = [
+            'devIdno'     => $request->query('devIdno', $this->deviceId),
             'begintime'   => $request->query('begintime', ''),
             'endtime'     => $request->query('endtime', ''),
             'currentPage' => $request->query('page', 1),
-            'pageRecords' => $request->query('records', 1),
-        ]);
+            'pageRecords' => $request->query('records', 100),
+            'toMap'       => $request->query('toMap', 2),
+        ];
+        if ($request->filled('distance')) $params['distance'] = (int) $request->query('distance');
+        if ($request->filled('parkTime')) $params['parkTime'] = (int) $request->query('parkTime');
+
+        $data = $this->callWithRetry('/808gps/StandardApiAction_queryTrackDetail.action', $params);
         return response()->json($data);
     }
 
@@ -927,7 +950,7 @@ class CmsV6ProxyController extends Controller
         $channel = (int) $request->input('channel', 2); // Default: kabin
 
         $data = $this->callWithRetry('/808gps/StandardApiAction_deviceSnapshot.action', [
-            'devIdno' => $this->deviceId,
+            'devIdno' => $request->input('devIdno', $this->deviceId),
             'channel' => $channel,
         ]);
 

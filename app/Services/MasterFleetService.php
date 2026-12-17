@@ -32,10 +32,21 @@ class MasterFleetService
     public const CATALOG_CACHE_KEY = 'hpu_master_full_catalog_v2';
     public const PLAN_RIT_PER_UNIT_SHIFT = 3;
     public const IMPOSSIBLE_RIT_PER_SHIFT = 6;
+    public const COAL_ONLY_SITES = ['BDA', 'KJA'];
+
+    /**
+     * Zona waktu operasional per site (BDA Kalteng = WIB, KJA/HPA Kaltim = WITA).
+     * shortcut: hanya membedakan BDA (WIB) vs default WITA, tambah site WIB/WIT lain jika aktif.
+     */
+    public static function siteTimezone(?string $site): string
+    {
+        $s = strtoupper(trim((string) $site));
+        return in_array($s, ['BDA', 'KDA', 'PWK', 'MGA'], true) ? 'Asia/Jakarta' : 'Asia/Makassar';
+    }
 
     /**
      * Aturan Operasional Pak Taufiq:
-     * Site BDA area kepelabuhan / Jetty Room / Port / ROM pasti material Batubara (COAL).
+     * Site BDA dan KJA seluruhnya material Batubara (COAL, tidak ada OB, rute tambang -> jetty).
      */
     public static function resolveMaterial(?string $site, ?string $zoneName = null, ?string $explicitMaterial = null): string
     {
@@ -43,29 +54,38 @@ class MasterFleetService
         $zone = strtolower(trim((string) $zoneName));
         $mat = strtoupper(trim((string) $explicitMaterial));
 
-        if ($zone !== '' && preg_match('/jetty|pelabuhan|port|rom/', $zone)) {
+        if (in_array($siteUpper, self::COAL_ONLY_SITES, true)) {
             return 'COAL';
         }
-        if ($siteUpper === 'BDA' && ($mat === '' || $mat === 'OB') && !preg_match('/disposal\s+ob|\bwmp\b|\bmud\b/', $zone)) {
+        if ($zone !== '' && preg_match('/jetty|pelabuhan|port|\brom\b/', $zone)) {
             return 'COAL';
         }
         return $mat !== '' ? $mat : 'OB';
     }
 
     /**
-     * Waktu mulai shift aktif saat ini (WITA) untuk validasi ritasi per shift (plan 3 rit, < 6 rit).
+     * Waktu mulai shift untuk timestamp tertentu (dipakai live & replay history).
      */
-    public static function currentShiftStartAt(?string $siteCode = 'HPA'): \Carbon\CarbonInterface
+    public static function shiftStartAtFor(?string $siteCode, \Carbon\CarbonInterface $at): \Carbon\CarbonInterface
     {
-        $shift = self::resolveActiveShift($siteCode);
-        $nowWita = Carbon::now('Asia/Makassar');
+        $tz = self::siteTimezone($siteCode);
+        $local = Carbon::instance($at)->timezone($tz);
+        $shift = self::resolveActiveShift($siteCode, $local);
         $startHm = (string) ($shift['start_time'] ?? '06:00');
         [$h, $m] = array_pad(explode(':', $startHm), 2, '0');
-        $start = $nowWita->copy()->setTime((int) $h, (int) $m, 0);
-        if ($start->gt($nowWita)) {
+        $start = $local->copy()->setTime((int) $h, (int) $m, 0);
+        if ($start->gt($local)) {
             $start = $start->subDay();
         }
         return $start;
+    }
+
+    /**
+     * Waktu mulai shift aktif saat ini untuk validasi ritasi per shift (plan 3 rit, < 6 rit).
+     */
+    public static function currentShiftStartAt(?string $siteCode = 'HPA'): \Carbon\CarbonInterface
+    {
+        return self::shiftStartAtFor($siteCode, Carbon::now(self::siteTimezone($siteCode)));
     }
 
     public static function clearShiftCache(): void
@@ -126,7 +146,9 @@ class MasterFleetService
      */
     public static function resolveActiveShift(?string $siteCode = 'HPA', ?Carbon $now = null): array
     {
-        $nowWita = ($now ? $now->copy() : now())->timezone('Asia/Makassar');
+        $tz = self::siteTimezone($siteCode);
+        $tzLabel = $tz === 'Asia/Jakarta' ? 'WIB' : 'WITA';
+        $nowWita = ($now ? $now->copy() : now())->timezone($tz);
         $siteKey = strtoupper(trim((string) $siteCode));
         if (!$siteKey || $siteKey === 'ALL') {
             $siteKey = 'HPA';
@@ -184,7 +206,7 @@ class MasterFleetService
         $startHour = (int) substr($startHm, 0, 2);
         $restStartHour = ($startHour + 6) % 24;
         $restEndHour = ($restStartHour + 1) % 24;
-        $restTimeWita = sprintf('%02d:00 – %02d:00 WITA', $restStartHour, $restEndHour);
+        $restTimeWita = sprintf('%02d:00 – %02d:00 %s', $restStartHour, $restEndHour, $tzLabel);
         $isResting = $nowWita->hour === $restStartHour;
 
         return [
@@ -192,16 +214,18 @@ class MasterFleetService
             'shift_number'          => $shiftNum,
             'name'                  => "Shift {$shiftNum} ({$periodName})",
             'short_label'           => "Shift {$shiftNum} {$periodName}",
+            'timezone'              => $tz,
+            'timezone_label'        => $tzLabel,
             'start_time'            => $startHm,
             'end_time'              => $endHm,
-            'start_time_wita'       => "{$startHm} WITA",
-            'end_time_wita'         => "{$endHm} WITA",
-            'window_label'          => "Shift {$shiftNum} {$periodName} ({$startHm} - {$endHm} WITA)",
+            'start_time_wita'       => "{$startHm} {$tzLabel}",
+            'end_time_wita'         => "{$endHm} {$tzLabel}",
+            'window_label'          => "Shift {$shiftNum} {$periodName} ({$startHm} - {$endHm} {$tzLabel})",
             'rest_time_wita'        => $restTimeWita,
             'is_resting'            => $isResting,
             'is_change_shift'       => $isChangeShiftWindow,
             'hours_elapsed'         => max(1, (int) floor($elapsedSec / 3600) + 1),
-            'schedules'             => array_map(function ($row) {
+            'schedules'             => array_map(function ($row) use ($tzLabel) {
                 $st = substr((string) $row['start_time'], 0, 5);
                 $en = substr((string) $row['end_time'], 0, 5);
                 return [
@@ -209,7 +233,7 @@ class MasterFleetService
                     'shift'      => (int) $row['shift'],
                     'start_time' => $st,
                     'end_time'   => $en,
-                    'label'      => "Shift {$row['shift']} ({$st} - {$en} WITA)",
+                    'label'      => "Shift {$row['shift']} ({$st} - {$en} {$tzLabel})",
                 ];
             }, $siteShifts),
         ];
@@ -551,9 +575,9 @@ class MasterFleetService
             return $eqById[$raw];
         }
 
-        // Bersihkan prefix site (HPA-, BDA-, HPU-, KJA-, KIA-, KDA-, CWR-, OS-) dan suffix (-RU-225, -HAUL, -COAL)
-        $clean = preg_replace('/^[A-Z]{2,4}-(?:CWR-|OS-)?/', '', $raw);
-        $clean = preg_replace('/-(?:RU-\d+|HAUL|COAL)$/', '', (string) $clean);
+        // Bersihkan prefix site (HPA-, BDA-, HPU-, KJA-, KIA-, KDA-, CWR-, OS-) dan suffix (-RU-225, -RR-204, -RM-214, -105, -HAUL, -COAL, -OB)
+        $clean = preg_replace('/^[A-Z]{2,4}-(?:CWR-|OS-|EX-)?/', '', $raw);
+        $clean = preg_replace('/-(?:R[URM]-\d+|\d{2,3}|HAUL|COAL|OB|RM|CWR)$/', '', (string) $clean);
         if ($clean && isset($eqById[$clean])) {
             return $eqById[$clean];
         }
@@ -568,19 +592,34 @@ class MasterFleetService
     }
 
     /**
-     * Deteksi tipe armada (DT, EXCA, HD, FT, WT, LT) dari equipment_id.
+     * Deteksi tipe armada (DT, EXCA, HD, FT, WT, LT) dari equipment_id atau plateNo CMSV6.
      */
     public static function inferUnitType(string $equipmentId, string $category = 'General'): string
     {
         $upper = strtoupper(trim($equipmentId));
-        if (str_starts_with($upper, 'EX')) return 'EXCA';
-        if (str_starts_with($upper, 'HD')) return 'HD';
-        if (str_starts_with($upper, 'FT')) return 'FT';
-        if (str_starts_with($upper, 'WT')) return 'WT';
-        if (str_starts_with($upper, 'LV') || str_starts_with($upper, 'LT')) return 'LT';
-        if (str_starts_with($upper, 'DT') || str_starts_with($upper, 'AT')) return 'DT';
+        if ($upper === '' || str_contains($upper, 'NOTINSTALL')) {
+            return 'LT';
+        }
+        $clean = (string) preg_replace('/^[A-Z]{2,4}-(?:CWR-|OS-)?/', '', $upper);
+        if (preg_match('/^(?:EX-)?(DT|AT)[-\d]/', $clean)) return 'DT';
+        if (preg_match('/^EX[-\d]/', $clean) || $clean === 'EX') return 'EXCA';
+        if (preg_match('/^HD[-\d]/', $clean)) return 'HD';
+        if (preg_match('/^FT[-\d]/', $clean)) return 'FT';
+        if (preg_match('/^WT[-\d]/', $clean)) return 'WT';
+        if (preg_match('/^(LV|LT|BUS|MH|GD|DZ|BD|WL|TL|CR|CP|PM|MG|SV)/', $clean)) return 'LT';
+        if (preg_match('/\b(?:DT|AT)\d/', $upper)) return 'DT';
+        if (preg_match('/\bHD\d/', $upper)) return 'HD';
+        if (preg_match('/\bEX\d/', $upper)) return 'EXCA';
 
-        return $category === 'Support' ? 'LT' : 'DT';
+        return 'LT';
+    }
+
+    public static function isActiveHauler(array $v): bool
+    {
+        if (!empty($v['is_not_installed'])) return false;
+        $id = strtoupper((string) ($v['id'] ?? ($v['plateNo'] ?? '')));
+        if (str_contains($id, 'NOTINSTALL')) return false;
+        return in_array(strtoupper((string) ($v['type'] ?? '')), ['DT', 'HD'], true);
     }
 
     /**
@@ -649,7 +688,13 @@ class MasterFleetService
         // 1. Enrich unit CMSV6 yang sudah ada
         foreach ($cmsVehicles as &$v) {
             $id = (string) ($v['id'] ?? '');
-            $matched = self::matchEquipment($id, $eqById) ?? self::matchEquipment((string) ($v['plateNo'] ?? ''), $eqById);
+            $plate = (string) ($v['plateNo'] ?? $id);
+            $matched = self::matchEquipment($id, $eqById) ?? self::matchEquipment($plate, $eqById);
+            $cmsSite = strtoupper(trim((string) ($v['cmsv6_site'] ?? ($v['site'] ?? ''))));
+            if ($cmsSite === 'HARMONI PANCA UTAMA' || $cmsSite === 'HPU') {
+                $cmsSite = '';
+            }
+            $v['is_not_installed'] = str_contains(strtoupper($id . ' ' . $plate), 'NOTINSTALL');
 
             if ($matched) {
                 $matchedMasterIds[$matched['equipment_id']] = true;
@@ -665,9 +710,8 @@ class MasterFleetService
                 $v['equipment_category'] = $matched['category'];
                 $v['category_desc']      = $matched['category_desc'];
                 $v['master_site']        = $matched['auth_group'];
-                if (!empty($matched['auth_group'])) {
-                    $v['site'] = $matched['auth_group'];
-                }
+                // Prioritaskan companyName/site CMSV6 aktual agar unit mutasi (mis. KJA vs BDA) tidak tertimpa msequipment lama
+                $v['site']               = $cmsSite !== '' ? $cmsSite : ($matched['auth_group'] ?: 'HPA');
                 $v['company_code']       = $matched['company_code'];
                 $v['in_master_equipment'] = true;
 
@@ -676,13 +720,18 @@ class MasterFleetService
                     $v['type'] = $inferredType;
                 }
             } else {
+                $inferredType = !empty($v['type']) && $v['type'] !== 'DT'
+                    ? strtoupper((string) $v['type'])
+                    : self::inferUnitType($id ?: $plate);
+                $v['type']               = $inferredType;
                 $v['equipment_id']       = null;
                 $v['manufacturer']       = '';
                 $v['model_number']       = '';
                 $v['tank_capacity']      = null;
-                $v['equipment_category'] = (($v['type'] ?? 'DT') === 'FT' || ($v['type'] ?? 'DT') === 'WT') ? 'Support' : 'General';
+                $v['equipment_category'] = in_array($inferredType, ['FT', 'WT', 'LT'], true) ? 'Support' : 'General';
                 $v['category_desc']      = $v['equipment_category'] === 'Support' ? 'Support Equipment (Alat Pendukung)' : 'General Equipment (Produksi Utama)';
-                $v['master_site']        = strtoupper((string) ($v['site'] ?? 'HPA'));
+                $v['site']               = $cmsSite !== '' ? $cmsSite : 'HPA';
+                $v['master_site']        = $v['site'];
                 $v['company_code']       = 'HPU';
                 $v['in_master_equipment'] = false;
             }

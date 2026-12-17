@@ -74,7 +74,7 @@ class MonitorDashcamTelemetry extends Command
         $this->info('Starting Dashcam Telemetry Monitor...');
         \Illuminate\Support\Facades\Log::info('Dashcam Telemetry Monitor started.');
 
-        $baseUrl = rtrim(config('services.cmsv6.base_url', 'http://10.10.0.53:8080'), '/');
+        $baseUrl = rtrim(config('services.cmsv6.base_url', 'http://10.10.0.33:8088'), '/');
         $deviceId = config('services.cmsv6.device_id', '240078916116');
         
         $currentGeofenceId   = null;
@@ -277,13 +277,15 @@ class MonitorDashcamTelemetry extends Command
                                 $dumpingId        = $lastDumpingId ?? 3;
                                 $dumpingName      = $lastDumpingName ?? 'Disposal Timbunan';
                                 $unitCode         = config('services.cmsv6.unit_code', 'DT-' . substr($deviceId, -5));
+                                $ucUp = strtoupper($unitCode);
+                                $monSite = $inOperationalGeofence?->site ?? (str_contains($ucUp, 'BDA') ? 'BDA' : (str_contains($ucUp, 'KJA') ? 'KJA' : 'HPA'));
                                 $resolvedMaterial = \App\Services\MasterFleetService::resolveMaterial(
-                                    $inOperationalGeofence?->site ?? (str_contains(strtoupper($unitCode), 'BDA') ? 'BDA' : 'HPA'),
+                                    $monSite,
                                     $dumpingName,
                                     $activeLoadType
                                 );
 
-                                $shiftStart = \App\Services\MasterFleetService::currentShiftStartAt($inOperationalGeofence?->site ?? 'HPA');
+                                $shiftStart = \App\Services\MasterFleetService::currentShiftStartAt($monSite);
                                 $shiftRitCount = \App\Models\RitasiLog::where('device_id', $deviceId)
                                     ->where('entered_at', '>=', $shiftStart->copy()->timezone(config('app.timezone', 'UTC')))
                                     ->count();

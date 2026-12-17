@@ -539,13 +539,16 @@ class DashcamController extends Controller
         $geofences = $query->get();
 
         if ($geofences->isEmpty()) {
-            $geoJsonPath = public_path('geojson/operational_geofences.geojson');
-            if (file_exists($geoJsonPath)) {
-                $content = json_decode(file_get_contents($geoJsonPath), true);
-                return response()->json([
-                    'status' => 'ok',
-                    'data'   => $content
-                ]);
+            $reqSite = strtoupper(trim((string) $request->query('site', 'ALL')));
+            if ($reqSite === '' || $reqSite === 'ALL') {
+                $geoJsonPath = public_path('geojson/operational_geofences.geojson');
+                if (file_exists($geoJsonPath)) {
+                    $content = json_decode(file_get_contents($geoJsonPath), true);
+                    return response()->json([
+                        'status' => 'ok',
+                        'data'   => $content
+                    ]);
+                }
             }
             return response()->json([
                 'status' => 'ok',
@@ -932,7 +935,8 @@ class DashcamController extends Controller
 
         $pitModel = $pitGeofenceId ? \App\Models\Geofence::find($pitGeofenceId) : null;
         $dumpModel = $dumpingGeofenceId ? \App\Models\Geofence::find($dumpingGeofenceId) : null;
-        $zoneSite = $dumpModel?->site ?: ($pitModel?->site ?: (str_contains(strtoupper((string) $unitCode), 'BDA') ? 'BDA' : 'HPA'));
+        $ucUpper = strtoupper((string) $unitCode);
+        $zoneSite = $dumpModel?->site ?: ($pitModel?->site ?: (str_contains($ucUpper, 'BDA') ? 'BDA' : (str_contains($ucUpper, 'KJA') ? 'KJA' : 'HPA')));
         $zoneLabel = trim(($dumpModel?->name ?? '') . ' ' . ($pitModel?->name ?? ''));
         $loadType = MasterFleetService::resolveMaterial($zoneSite, $zoneLabel, $loadType);
 
@@ -1216,7 +1220,8 @@ class DashcamController extends Controller
             $catLower = strtolower((string) ($al['category'] ?? '') . ' ' . ($al['desc'] ?? ''));
             if ($typeCode >= 101 && $typeCode <= 199 || str_contains($catLower, 'overspeed') || str_contains($catLower, 'speed')) {
                 $vehName = (string) ($al['vehicle'] ?? 'UNKNOWN');
-                $vehSite = str_contains(strtoupper($vehName), 'BDA') ? 'BDA' : 'HPA';
+                $uUpper = strtoupper($vehName);
+                $vehSite = str_contains($uUpper, 'BDA') ? 'BDA' : (str_contains($uUpper, 'KJA') ? 'KJA' : 'HPA');
                 $overspeedLogs[] = [
                     'id'                 => $al['guid'] ?? ('OVS-' . date('YmdHis', $ts)),
                     'unit_code'          => $vehName,
@@ -1326,50 +1331,78 @@ class DashcamController extends Controller
     public function getFleetAnalytics(Request $request): JsonResponse
     {
         $site = strtoupper((string) $request->query('site', 'ALL'));
-        $today = \Carbon\Carbon::today();
+        $appTz = (string) config('app.timezone', 'UTC');
+        $siteTz = MasterFleetService::siteTimezone($site === 'ALL' ? 'HPA' : $site);
 
-        // Ambil ritasi hari ini untuk kalkulasi rata-rata CT aktual
-        $todayLogs = \App\Models\RitasiLog::whereDate('entered_at', $today)->get();
+        // Jumlah alat angkut & alat muat aktif per site dari gabungan CMSV6 & master msequipment
+        $rawBase = \App\Services\CmsV6Client::loadBaseFleet();
+        $mergedFleet = MasterFleetService::mergeAndEnrichFleet($rawBase, []);
+        $baseFleet = $mergedFleet['vehicles'];
+        if ($site !== 'ALL') {
+            $baseFleet = array_values(array_filter($baseFleet, fn($v) => strtoupper((string) ($v['site'] ?? '')) === $site));
+        }
+
+        $siteDevIds = array_values(array_filter(array_column($baseFleet, 'deviceNo'), fn($d) => $d && !str_starts_with((string) $d, 'NO-DEV-')));
+        $siteUnitCodes = array_values(array_filter(array_column($baseFleet, 'id')));
+        $siteGeofenceIds = $site === 'ALL'
+            ? []
+            : \App\Models\Geofence::where('site', $site)->pluck('id')->all();
+
+        $scopeBySite = function ($query) use ($site, $siteDevIds, $siteUnitCodes, $siteGeofenceIds) {
+            if ($site === 'ALL') return $query;
+            return $query->where(function ($q) use ($site, $siteDevIds, $siteUnitCodes, $siteGeofenceIds) {
+                $q->where('unit_code', 'like', "{$site}-%");
+                if (!empty($siteDevIds)) $q->orWhereIn('device_id', $siteDevIds);
+                if (!empty($siteUnitCodes)) $q->orWhereIn('unit_code', $siteUnitCodes);
+                if (!empty($siteGeofenceIds)) $q->orWhereIn('geofence_id', $siteGeofenceIds);
+            });
+        };
+
+        $shiftStart = MasterFleetService::currentShiftStartAt($site === 'ALL' ? 'HPA' : $site);
+        $shiftStartApp = $shiftStart->copy()->timezone($appTz);
+        $shiftLogs = $scopeBySite(\App\Models\RitasiLog::where('entered_at', '>=', $shiftStartApp))->get();
+
+        // Hitung rata-rata CT aktual dari siklus bersih (status='completed') pada shift aktif; jika 0, cek 24 jam terakhir
+        $cleanLogs = $shiftLogs->where('status', 'completed')->values();
+        $ctSource = 'shift';
+        if ($cleanLogs->isEmpty()) {
+            $last24App = now()->subHours(24)->timezone($appTz);
+            $cleanLogs = $scopeBySite(\App\Models\RitasiLog::where('entered_at', '>=', $last24App)->where('status', 'completed'))->get();
+            $ctSource = $cleanLogs->isEmpty() ? 'none' : 'last_24h';
+        }
+
         $truckFactors = \App\Models\TruckFactorModel::all()->pluck('truck_factor', 'model_number')->toArray();
 
-        $avgLt  = $todayLogs->count() > 0 ? round($todayLogs->avg('loading_time') ?: 180) : 180;
-        $avgTlt = $todayLogs->count() > 0 ? round($todayLogs->avg('travel_load_time') ?: 480) : 480;
-        $avgDt  = $todayLogs->count() > 0 ? round($todayLogs->avg('dumping_time') ?: 90) : 90;
-        $avgTet = $todayLogs->count() > 0 ? round($todayLogs->avg('travel_empty_time') ?: 420) : 420;
-        $avgSt  = 35; // Spotting Time rata-rata (detik)
-        $ctSeconds = max(120, $avgLt + $avgTlt + $avgDt + $avgTet + $avgSt);
-        $ctMinutes = round($ctSeconds / 60, 2);
+        $sampleCount = $cleanLogs->count();
+        $avgLt  = $sampleCount > 0 ? (int) round((float) $cleanLogs->avg('loading_time')) : null;
+        $avgTlt = $sampleCount > 0 ? (int) round((float) $cleanLogs->avg('travel_load_time')) : null;
+        $avgDt  = $sampleCount > 0 ? (int) round((float) $cleanLogs->avg('dumping_time')) : null;
+        $avgTet = $sampleCount > 0 ? (int) round((float) $cleanLogs->avg('travel_empty_time')) : null;
+        $avgSt  = $sampleCount > 0 ? 30 : null;
+        $avgDistKm = $sampleCount > 0 ? round((float) $cleanLogs->avg('distance_km'), 1) : null;
+        $ctSeconds = $sampleCount > 0 ? max(120, $avgLt + $avgTlt + $avgDt + $avgTet + $avgSt) : 0;
+        $ctMinutes = $sampleCount > 0 ? round($ctSeconds / 60, 1) : null;
 
         $catalog = MasterFleetService::getFullMasterCatalog();
         $activeShift = MasterFleetService::resolveActiveShift($site);
 
         // Slide 5 & 6: Q_h = (3600 / CT_detik) * q * FK
-        // Gunakan faktor material rata-rata dari ms_submaterial jika tersedia
         $submaterials = $catalog['submaterials'] ?? [];
         $obSubFactors = array_values(array_filter(array_map(fn($sm) => (float) ($sm['factor'] ?? 1.0), $submaterials), fn($f) => $f > 0));
         $avgMaterialFactor = !empty($obSubFactors) ? round(array_sum($obSubFactors) / count($obSubFactors), 2) : 0.85;
         $fk = $avgMaterialFactor > 0 ? min(0.95, $avgMaterialFactor) : 0.85;
         $avgVesselQ = 26.5;
-        $qhPerUnit = round((3600 / $ctSeconds) * $avgVesselQ * $fk, 2);
+        $qhPerUnit = $ctSeconds > 0 ? round((3600 / $ctSeconds) * $avgVesselQ * $fk, 2) : 0.0;
 
-        // Produktivitas Loader (Excavator): misal PC2000/PC1250 bucket ~ 8.5 BCM, CT loader 24 detik
         $loaderBucket = 8.5;
         $loaderCtSec  = 24;
         $qlPerLoader  = round((3600 / $loaderCtSec) * $loaderBucket * $fk, 2);
 
-        // Jumlah alat angkut & alat muat aktif per site dari gabungan CMSV6 & master msequipment
-        // Hindari double-count hauler jika unit CMSV6 belum ter-mapping 1:1 ke equipment_id master
-        $fleetPath = storage_path('app/cmsv6_base_fleet.json');
-        $rawBase = file_exists($fleetPath) ? (json_decode(file_get_contents($fleetPath), true) ?: []) : [];
-        $mergedFleet = MasterFleetService::mergeAndEnrichFleet($rawBase, []);
-        $baseFleet = $mergedFleet['vehicles'];
-        if ($site !== 'ALL') {
-            $baseFleet = array_values(array_filter($baseFleet, fn($v) => strtoupper($v['site'] ?? '') === $site));
-        }
-
-        $cmsv6Haulers = count(array_filter($baseFleet, fn($v) => empty($v['master_only']) && in_array($v['type'] ?? 'DT', ['DT', 'HD'], true)));
-        $masterHaulers = count(array_filter($baseFleet, fn($v) => !empty($v['in_master_equipment']) && in_array($v['type'] ?? 'DT', ['DT', 'HD'], true)));
-        $totalHaulers = max($cmsv6Haulers, $masterHaulers);
+        $cmsv6Haulers = count(array_filter($baseFleet, fn($v) => empty($v['master_only']) && MasterFleetService::isActiveHauler($v)));
+        $masterHaulers = count(array_filter($baseFleet, fn($v) => !empty($v['in_master_equipment']) && MasterFleetService::isActiveHauler($v)));
+        $totalHaulers = in_array($site, MasterFleetService::COAL_ONLY_SITES, true) && $cmsv6Haulers > 0
+            ? $cmsv6Haulers
+            : max($cmsv6Haulers, $masterHaulers);
         $totalLoaders = max(1, count(array_filter($baseFleet, fn($v) => ($v['type'] ?? '') === 'EXCA')));
         $activeHaulersPerLoader = $totalLoaders > 0 ? round($totalHaulers / $totalLoaders, 1) : 12;
 
@@ -1391,8 +1424,6 @@ class DashcamController extends Controller
         }
 
         // Target Ritasi Plan vs Aktual per shift: 1 unit = plan 3 rit / shift, >= 6 rit tidak mungkin (anomali)
-        $shiftStart = MasterFleetService::currentShiftStartAt($site === 'ALL' ? 'HPA' : $site);
-        $shiftLogs = \App\Models\RitasiLog::where('entered_at', '>=', $shiftStart->copy()->timezone(config('app.timezone', 'UTC')))->get();
         $ritasiActual = $shiftLogs->count();
         $planPerUnitShift = MasterFleetService::PLAN_RIT_PER_UNIT_SHIFT;
         $impossibleThreshold = MasterFleetService::IMPOSSIBLE_RIT_PER_SHIFT;
@@ -1427,9 +1458,9 @@ class DashcamController extends Controller
             $trByHour[(int) $tr['start_hour']] = $tr;
         }
         $logsByHour = [];
-        foreach ($todayLogs as $lg) {
+        foreach ($shiftLogs as $lg) {
             if (!empty($lg->entered_at)) {
-                $h = (int) \Carbon\Carbon::parse($lg->entered_at)->timezone('Asia/Makassar')->format('H');
+                $h = (int) \Carbon\Carbon::parse($lg->entered_at)->timezone($siteTz)->format('H');
                 $logsByHour[$h] = ($logsByHour[$h] ?? 0) + 1;
             }
         }
@@ -1480,6 +1511,9 @@ class DashcamController extends Controller
                 'spotting_time_sec'     => $avgSt,
                 'total_seconds'         => $ctSeconds,
                 'total_minutes'         => $ctMinutes,
+                'avg_distance_km'       => $avgDistKm,
+                'sample_count'          => $sampleCount,
+                'source'                => $ctSource,
             ],
             'productivity' => [
                 'vessel_capacity_bcm' => $avgVesselQ,

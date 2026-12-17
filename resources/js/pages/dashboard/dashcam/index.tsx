@@ -706,14 +706,19 @@ export default function Page() {
                 isLastKnown: true,
             }));
 
-            // Auto-pan ke lokasi konsesi site armada terkait + set default material BDA=COAL
-            const isBda = currentVehicle.site?.includes('BDA') || currentVehicle.id.startsWith('BDA') || currentVehicle.plateNo.startsWith('BDA');
-            setSelectedMaterial(isBda ? 'COAL' : 'OB');
+            // Auto-pan ke lokasi konsesi site armada terkait + set default material BDA & KJA = COAL
+            const siteUpper = (currentVehicle.site || '').toUpperCase();
+            const isBda = siteUpper.includes('BDA') || currentVehicle.id.startsWith('BDA') || currentVehicle.plateNo.startsWith('BDA');
+            const isKja = siteUpper.includes('KJA') || currentVehicle.id.startsWith('KJA') || currentVehicle.plateNo.startsWith('KJA');
+            setSelectedMaterial(isBda || isKja ? 'COAL' : 'OB');
             if (isBda) {
                 setMapCenter([-1.119625, 115.020731]);
                 setMapZoom(12);
+            } else if (isKja) {
+                setMapCenter([1.845000, 117.268000]);
+                setMapZoom(13);
             } else {
-                setMapCenter([2.045000, 117.200000]);
+                setMapCenter([2.025000, 117.125000]);
                 setMapZoom(14);
             }
         }
@@ -1321,12 +1326,12 @@ export default function Page() {
                     name: '',
                     site: selectedSiteFilter !== 'ALL' ? selectedSiteFilter : 'HPA',
                     type: 'loading',
-                    latitude: selectedSiteFilter === 'BDA' ? -1.130544 : 2.045000,
-                    longitude: selectedSiteFilter === 'BDA' ? 115.161056 : 117.200000,
+                    latitude: selectedSiteFilter === 'BDA' ? -1.130544 : selectedSiteFilter === 'KJA' ? 1.845000 : 2.025000,
+                    longitude: selectedSiteFilter === 'BDA' ? 115.161056 : selectedSiteFilter === 'KJA' ? 117.268000 : 117.125000,
                     radius: 250,
                     color: '#10B981',
                     address: `Area Konsesi Tambang PT HPU Site ${selectedSiteFilter !== 'ALL' ? selectedSiteFilter : 'HPA'}`,
-                    material: 'OB',
+                    material: (selectedSiteFilter === 'BDA' || selectedSiteFilter === 'KJA') ? 'COAL' : 'OB',
                     geometry_type: 'circle',
                     coordinates_json: '',
                 });

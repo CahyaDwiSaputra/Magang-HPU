@@ -977,10 +977,14 @@ export default function GeofencePage() {
         setSelectedSiteFilter(site);
         if (site === 'BDA') {
             setMapCenter([-1.130544, 115.161056]); // Barito Selatan, Kalteng
-            setMapZoom(12.5);
+            setMapZoom(11.5);
             setGeofenceNotice('🧭 Peta dipusatkan ke Koridor Hauling Site BDA Barito.');
+        } else if (site === 'KJA') {
+            setMapCenter([1.950000, 117.290000]); // Kaltim Jaya Bara, Berau
+            setMapZoom(11.5);
+            setGeofenceNotice('🧭 Peta dipusatkan ke Koridor Hauling Site KJA — Kaltim Jaya Bara.');
         } else if (site === 'HPA') {
-            setMapCenter([2.045000, 117.200000]); // Berau, Kaltim
+            setMapCenter([2.025000, 117.125000]); // Berau, Kaltim
             setMapZoom(13.5);
             setGeofenceNotice('🧭 Peta dipusatkan ke Area Konsesi Site HPA Berau.');
         } else if (site === 'ALL') {
@@ -1415,9 +1419,12 @@ export default function GeofencePage() {
                                 onClick={() => {
                                     if (selectedSiteFilter === 'BDA') {
                                         setMapCenter([-1.130544, 115.161056]);
-                                        setMapZoom(12.5);
+                                        setMapZoom(11.5);
+                                    } else if (selectedSiteFilter === 'KJA') {
+                                        setMapCenter([1.950000, 117.290000]);
+                                        setMapZoom(11.5);
                                     } else if (selectedSiteFilter === 'HPA') {
-                                        setMapCenter([2.045000, 117.200000]);
+                                        setMapCenter([2.025000, 117.125000]);
                                         setMapZoom(13.5);
                                     } else {
                                         setMapCenter([0.450000, 116.200000]);
@@ -1449,10 +1456,13 @@ export default function GeofencePage() {
                                     data={haulingRoutes}
                                     styleCallback={(feature: any) => {
                                         const featName = (feature.properties?.name || '').toUpperCase();
+                                        const featSite = (feature.properties?.site || '').toUpperCase();
                                         const isSelectedSite =
                                             selectedSiteFilter === 'ALL' ||
+                                            (featSite !== '' && featSite === selectedSiteFilter) ||
                                             (selectedSiteFilter === 'BDA' && featName.includes('BDA')) ||
-                                            (selectedSiteFilter === 'HPA' && (featName.includes('HPA') || featName.includes('TAMBANG')));
+                                            (selectedSiteFilter === 'KJA' && (featName.includes('KJA') || featName.includes('TAMBANG'))) ||
+                                            (selectedSiteFilter === 'HPA' && featName.includes('HPA'));
 
                                         if (!isSelectedSite) {
                                             return { stroke: 'transparent', strokeWidth: 0 };
@@ -2081,7 +2091,7 @@ export default function GeofencePage() {
                                     <label className="block text-slate-700 font-bold mb-1">Jenis Material Tambang</label>
                                     <select
                                         value={
-                                            formGeofence.site === 'BDA' && /jetty|pelabuhan|port|\brom\b/i.test(formGeofence.name)
+                                            formGeofence.site === 'BDA' || formGeofence.site === 'KJA' || /jetty|pelabuhan|port|\brom\b/i.test(formGeofence.name)
                                                 ? 'COAL'
                                                 : formGeofence.material
                                         }
@@ -2095,9 +2105,9 @@ export default function GeofencePage() {
                                         <option value="LIMONIT">Limonit</option>
                                         <option value="SAPROLIT">Saprolit</option>
                                     </select>
-                                    {(formGeofence.site === 'BDA' || /jetty|pelabuhan|port|\brom\b/i.test(formGeofence.name)) && (
+                                    {(formGeofence.site === 'BDA' || formGeofence.site === 'KJA' || /jetty|pelabuhan|port|\brom\b/i.test(formGeofence.name)) && (
                                         <p className="text-[10px] text-emerald-700 font-semibold mt-1">
-                                            Area kepelabuhan / Jetty / ROM Site BDA otomatis menggunakan material Batubara (COAL).
+                                            Seluruh area operasional Site BDA &amp; KJA (dan zona Jetty/Port/ROM) otomatis menggunakan material Batubara (COAL).
                                         </p>
                                     )}
                                 </div>
