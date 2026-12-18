@@ -124,32 +124,38 @@ class CmsV6ProxyController extends Controller
         $client = new \App\Services\CmsV6Client(10);
         $vehicles = \App\Services\CmsV6Client::loadBaseFleet();
 
-        // Sinkronisasi ringan daftar unit resmi CMSV6 (cache 10 menit) agar unit baru dari 10.10.0.33 langsung muncul
+        // Sinkronisasi ringan daftar unit resmi CMSV6 (cache 10 menit) agar unit baru/rename dari 10.10.0.33 langsung terupdate
         $authVehicles = Cache::remember('cmsv6_auth_vehicles_v1', 600, fn() => $client->fetchAuthorizedVehicles());
         if (!empty($authVehicles)) {
             $byPlate = [];
-            foreach ($vehicles as $idx => $row) {
+            foreach ($vehicles as $row) {
                 $p = strtoupper(trim((string) ($row['plateNo'] ?? ($row['id'] ?? ''))));
-                if ($p !== '') $byPlate[$p] = $idx;
+                if ($p !== '') $byPlate[$p] = $row;
             }
             $missing = [];
+            $rebuilt = [];
+            $changed = false;
             foreach ($authVehicles as $info) {
                 $nm = trim((string) ($info['name'] ?? ''));
                 if ($nm === '') continue;
                 $k = strtoupper($nm);
-                if (!isset($byPlate[$k])) {
+                if (isset($byPlate[$k])) {
+                    $rebuilt[] = $byPlate[$k];
+                } else {
                     $missing[] = $info;
                 }
+            }
+            if (count($rebuilt) !== count($vehicles)) {
+                $changed = true;
             }
             if (!empty($missing)) {
                 $cap = array_slice($missing, 0, 50);
                 $resolved = $client->resolvePlatesBatch(array_map(fn($x) => (string) $x['name'], $cap));
-                $changed = false;
                 foreach ($cap as $info) {
                     $nm = trim((string) ($info['name'] ?? ''));
                     $st = $resolved[strtoupper($nm)] ?? null;
                     if (!empty($st['id'])) {
-                        $vehicles[] = \App\Services\CmsV6Client::buildFleetEntry(
+                        $rebuilt[] = \App\Services\CmsV6Client::buildFleetEntry(
                             $nm,
                             (string) $st['id'],
                             (string) ($info['companyName'] ?? ''),
@@ -158,6 +164,9 @@ class CmsV6ProxyController extends Controller
                         $changed = true;
                     }
                 }
+            }
+            if (!empty($rebuilt)) {
+                $vehicles = $rebuilt;
                 if ($changed) {
                     \App\Services\CmsV6Client::saveBaseFleet($vehicles);
                 }
