@@ -311,7 +311,11 @@ export default function Page() {
     }, [fleet]);
 
     const statusCounts = useMemo(() => {
-        const siteScoped = dashcamFleet.filter(v => selectedSiteFilter === 'ALL' || (v.site && v.site.toUpperCase().includes(selectedSiteFilter)));
+        const siteScoped = dashcamFleet.filter(v => {
+            if (selectedSiteFilter === 'ALL') return true;
+            const s = (v.site || '').toUpperCase().trim();
+            return s === selectedSiteFilter || s.startsWith(`${selectedSiteFilter} `);
+        });
         const total = siteScoped.length;
         let online = 0, offline = 0, working = 0, standby = 0, breakdown = 0;
         siteScoped.forEach(v => {
@@ -392,7 +396,10 @@ export default function Page() {
 
     // Filter daftar kendaraan: hanya unit ber-dashcam
     const filteredVehicles = dashcamFleet.filter(v => {
-        if (selectedSiteFilter !== 'ALL' && v.site && !v.site.toUpperCase().includes(selectedSiteFilter)) return false;
+        if (selectedSiteFilter !== 'ALL') {
+            const s = (v.site || '').toUpperCase().trim();
+            if (!(s === selectedSiteFilter || s.startsWith(`${selectedSiteFilter} `))) return false;
+        }
         if (vehicleTypeFilter !== 'ALL' && v.type !== vehicleTypeFilter) return false;
         if (vehicleStatusFilter !== 'ALL') {
             const st = v.dashcam_status || (v.status === 'ONLINE' ? 'AVAILABLE' : 'LOST_CONNECTION');
@@ -2855,9 +2862,9 @@ export default function Page() {
                                                     <button
                                                         type="button"
                                                         onClick={() => {
-                                                            fetch('/api/cmsv6/vehicles').then(r=>r.json()).then(d => {
+                                                            fetch('/api/cmsv6/vehicles?dashcam_only=1').then(r=>r.json()).then(d => {
                                                                 if(d.vehicles) setFleet(d.vehicles);
-                                                            });
+                                                            }).catch(() => {});
                                                         }}
                                                         className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 active:scale-95 shadow-md transition flex items-center gap-2 cursor-pointer"
                                                     >

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Http\Client\Pool;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -123,23 +124,97 @@ class CmsV6Client
     }
 
     /**
-     * Batch status untuk daftar devIdno (chunk 50).
+     * Batch status untuk daftar devIdno secara paralel (chunk 50 lewat Http::pool).
      */
     public function getDeviceStatusBatch(array $devIds): array
     {
         $map = [];
         $clean = array_values(array_unique(array_filter($devIds, fn($d) => $d && !str_starts_with((string) $d, 'NO-DEV-'))));
-        foreach (array_chunk($clean, 50) as $chunk) {
-            $res = $this->call('/808gps/StandardApiAction_getDeviceStatus.action', ['devIdno' => implode(',', $chunk)], 1);
-            if (($res['result'] ?? -1) === 0 && !empty($res['status']) && is_array($res['status'])) {
-                foreach ($res['status'] as $st) {
+        if (empty($clean)) {
+            return [];
+        }
+
+        $jsession = $this->getSession();
+        if (!$jsession) {
+            return [];
+        }
+
+        $chunks = array_chunk($clean, 50);
+        $responses = Http::pool(function (Pool $pool) use ($chunks, $jsession) {
+            foreach ($chunks as $idx => $chunk) {
+                $pool->as((string) $idx)->timeout($this->timeout)->get("{$this->base}/808gps/StandardApiAction_getDeviceStatus.action", [
+                    'jsession' => $jsession,
+                    'devIdno'  => implode(',', $chunk),
+                ]);
+            }
+        });
+
+        $needRetry = [];
+        foreach ($chunks as $idx => $chunk) {
+            $resp = $responses[(string) $idx] ?? null;
+            $json = ($resp instanceof \Illuminate\Http\Client\Response && $resp->successful()) ? ($resp->json() ?? []) : null;
+            if ($json && ($json['result'] ?? -1) === 0 && !empty($json['status']) && is_array($json['status'])) {
+                foreach ($json['status'] as $st) {
                     if (!empty($st['id'])) {
                         $map[(string) $st['id']] = $st;
                     }
                 }
+            } elseif ($json && ($json['result'] ?? -1) === 5) {
+                $needRetry[] = $chunk;
             }
         }
+
+        if (!empty($needRetry) && ($fresh = $this->getSession(true))) {
+            foreach ($needRetry as $chunk) {
+                try {
+                    $res = Http::timeout($this->timeout)->get("{$this->base}/808gps/StandardApiAction_getDeviceStatus.action", [
+                        'jsession' => $fresh,
+                        'devIdno'  => implode(',', $chunk),
+                    ])->json() ?? [];
+                    if (($res['result'] ?? -1) === 0 && !empty($res['status']) && is_array($res['status'])) {
+                        foreach ($res['status'] as $st) {
+                            if (!empty($st['id'])) {
+                                $map[(string) $st['id']] = $st;
+                            }
+                        }
+                    }
+                } catch (\Throwable $e) {
+                }
+            }
+        }
+
         return $map;
+    }
+
+    /**
+     * Resolve devIdno untuk banyak plat nomor secara paralel via Http::pool.
+     */
+    public function resolvePlatesBatch(array $plates): array
+    {
+        $out = [];
+        $clean = array_values(array_unique(array_filter(array_map('trim', $plates))));
+        if (empty($clean)) return $out;
+        $jsession = $this->getSession();
+        if (!$jsession) return $out;
+
+        foreach (array_chunk($clean, 25) as $batch) {
+            $responses = Http::pool(function (Pool $pool) use ($batch, $jsession) {
+                foreach ($batch as $idx => $plate) {
+                    $pool->as((string) $idx)->timeout($this->timeout)->get("{$this->base}/808gps/StandardApiAction_getDeviceStatus.action", [
+                        'jsession' => $jsession,
+                        'vehiIdno' => $plate,
+                    ]);
+                }
+            });
+            foreach ($batch as $idx => $plate) {
+                $resp = $responses[(string) $idx] ?? null;
+                $json = ($resp instanceof \Illuminate\Http\Client\Response && $resp->successful()) ? ($resp->json() ?? []) : null;
+                if ($json && ($json['result'] ?? -1) === 0 && !empty($json['status'][0]['id'])) {
+                    $out[strtoupper($plate)] = $json['status'][0];
+                }
+            }
+        }
+        return $out;
     }
 
     /**

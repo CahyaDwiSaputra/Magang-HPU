@@ -151,6 +151,7 @@ export type GpsVehicle = {
         currentStatusText: string;
         latitude: number;
         longitude: number;
+        hasRealGps?: boolean;
     };
 };
 
@@ -173,12 +174,13 @@ const OPERATOR_POOL = [
 ];
 
 export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
-    const isExca = cv.type === 'EXCA' || (!cv.type && /^EX\d/i.test(String(cv.id || ''))) || (cv.model && cv.model.toUpperCase().includes('PC') && cv.type !== 'DT') || (cv.equipment_id && String(cv.equipment_id).startsWith('EX') && cv.type !== 'DT');
-    const isHd = cv.type === 'HD' || cv.id.startsWith('HD') || (cv.model && (cv.model.includes('777') || cv.model.includes('785')));
+    const idStr = String(cv.id || cv.plateNo || 'UNIT');
+    const isExca = cv.type === 'EXCA' || (!cv.type && /^EX\d/i.test(idStr)) || (cv.model && String(cv.model).toUpperCase().includes('PC') && cv.type !== 'DT') || (cv.equipment_id && String(cv.equipment_id).startsWith('EX') && cv.type !== 'DT');
+    const isHd = cv.type === 'HD' || idStr.startsWith('HD') || (cv.model && (String(cv.model).includes('777') || String(cv.model).includes('785')));
     const eqCat = String(cv.equipment_category || '');
     const isMain = eqCat
         ? eqCat.toLowerCase() === 'general'
-        : (isExca || isHd || (cv.model && (cv.model.includes('P460') || cv.model.includes('Hauler') || cv.model.includes('RU-') || cv.type === 'DT')));
+        : (isExca || isHd || (cv.model && (String(cv.model).includes('P460') || String(cv.model).includes('Hauler') || String(cv.model).includes('RU-') || cv.type === 'DT')));
 
     const validStatuses: UnitOperationalStatus[] = [
         'TRAVEL_ISI', 'TRAVEL_KOSONG', 'WORKING', 'IDLING',
@@ -203,23 +205,28 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
     }
 
     const site = String(cv.site || cv.master_site || 'HPA').toUpperCase().trim() || 'HPA';
-    const devNum = parseInt(String(cv.deviceNo || '').slice(-4) || '1000', 10);
-    const op = OPERATOR_POOL[devNum % OPERATOR_POOL.length];
+    const tailDigits = String(cv.deviceNo || '').replace(/\D+/g, '').slice(-4);
+    const fallbackHash = Math.abs(idStr.split('').reduce((h, ch) => ((h * 31 + ch.charCodeAt(0)) | 0), 7));
+    const parsedNum = tailDigits ? parseInt(tailDigits, 10) : fallbackHash;
+    const devNum = Number.isFinite(parsedNum) ? Math.abs(parsedNum) : fallbackHash;
+    const op = OPERATOR_POOL[devNum % OPERATOR_POOL.length] || OPERATOR_POOL[0];
 
-    const lat = (typeof cv.latitude === 'number' && !isNaN(cv.latitude) && cv.latitude !== 0) 
-        ? cv.latitude 
+    const hasRealGps = typeof cv.latitude === 'number' && Number.isFinite(cv.latitude) && cv.latitude !== 0
+        && typeof cv.longitude === 'number' && Number.isFinite(cv.longitude) && cv.longitude !== 0;
+    const lat = hasRealGps
+        ? cv.latitude
         : (site.includes('BDA') ? -1.135000 : site.includes('KJA') ? 1.845000 : 2.025000) + ((devNum % 30) - 15) * 0.001;
-    const lng = (typeof cv.longitude === 'number' && !isNaN(cv.longitude) && cv.longitude !== 0) 
-        ? cv.longitude 
+    const lng = hasRealGps
+        ? cv.longitude
         : (site.includes('BDA') ? 114.920000 : site.includes('KJA') ? 117.268000 : 117.125000) + ((devNum % 30) - 15) * 0.001;
 
-    const speed = cv.speed !== undefined ? cv.speed : 0;
+    const speed = cv.speed !== undefined && Number.isFinite(Number(cv.speed)) ? Number(cv.speed) : 0;
     const model = cv.model || 'Dump Truck Hauling';
     const simper = isExca ? 'SIMPER B2 Alat Berat (PC2000)' : (isHd ? 'SIMPER B2 Umum (CAT 777)' : `SIMPER B2 Umum (${model})`);
     const isJettyOrPortZone = /jetty|pelabuhan|port|\brom\b/i.test(String(cv.active_geofence?.name || cv.pit_location || ''));
     const rawMat = (isJettyOrPortZone || site === 'BDA' || site === 'KJA')
         ? 'COAL'
-        : String(cv.material || (cv.id.includes('COAL') ? 'COAL' : 'OB')).toUpperCase();
+        : String(cv.material || (idStr.includes('COAL') ? 'COAL' : 'OB')).toUpperCase();
     const loadType: MaterialType = (['OB', 'COAL', 'MUD', 'LIMONIT', 'SAPROLIT', 'TOP SOIL'].includes(rawMat) ? rawMat : 'OB') as MaterialType;
     const haulingStage = cv.hauling_stage || (status === 'TRAVEL_ISI' ? 'TRAVEL_ISI' : status === 'TRAVEL_KOSONG' ? 'TRAVEL_KOSONG' : status === 'IDLING' ? 'IDLING' : isExca && status === 'WORKING' ? 'LOADING' : 'IDLE');
     const shiftInfo = cv.active_shift;
@@ -235,9 +242,9 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
     const opDepartment = masterOp?.dept_name || 'Operation';
 
     return {
-        id: cv.id,
-        unitCode: cv.id,
-        plateNo: cv.plateNo || cv.id,
+        id: idStr,
+        unitCode: idStr,
+        plateNo: cv.plateNo || idStr,
         deviceNo: cv.deviceNo || '',
         equipmentId: cv.equipment_id || null,
         manufacturer: cv.manufacturer || '',
@@ -279,9 +286,9 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
         workingMinutes: Number(cv.working_minutes ?? Math.max(0, Number(cv.engine_on_minutes || 0) - Number(cv.idling_minutes || 0))),
         last_seen: cv.last_seen,
         operator: {
-            name: opName,
-            nik: opNik,
-            phone: op.phone,
+            name: String(opName || 'OPERATOR HPU'),
+            nik: String(opNik || '000000'),
+            phone: op?.phone || '+62 812-0000-0000',
             position: opPosition,
             department: opDepartment,
             operatorSource: masterOp?.source || 'pool',
@@ -312,6 +319,7 @@ export const mapCmsVehicleToGpsVehicle = (cv: any): GpsVehicle => {
                 : `${status.replace('_', ' ')} di Area ${site}`,
             latitude: lat,
             longitude: lng,
+            hasRealGps,
         }
     };
 };
@@ -359,7 +367,9 @@ const getStatusBadge = (status: GpsVehicle['status']) => {
 export default function GpsTrackingPage() {
     const [selectedSite, setSelectedSite] = useState<string>('ALL');
     const hookMasterSites = useMasterSites();
-    const [statusFilter, setStatusFilter] = useState<'ALL' | 'ONLINE' | 'OFFLINE' | 'WORKING' | 'STANDBY' | 'BREAKDOWN'>('ALL');
+    const [statusFilter, setStatusFilter] = useState<'ALL' | 'CMSV6' | 'ONLINE' | 'OFFLINE' | 'WORKING' | 'STANDBY' | 'BREAKDOWN'>('ALL');
+    const [fleetSyncError, setFleetSyncError] = useState<string | null>(null);
+    const [isFleetSynced, setIsFleetSynced] = useState<boolean>(false);
     const [typeFilter, setTypeFilter] = useState<'ALL' | 'MAIN' | 'EXCA' | 'GENERAL'>('ALL');
     const [searchQuery, setSearchQuery] = useState<string>('');
     const [selectedVehicleId, setSelectedVehicleId] = useState<string>('HPA-DT47103VV');
@@ -430,7 +440,8 @@ export default function GpsTrackingPage() {
         let isInitialLoad = true;
         let inFlight = false;
         let cancelled = false;
-        const fetchVehicles = () => {
+        let retryTimer: ReturnType<typeof setTimeout> | null = null;
+        const fetchVehicles = (attempt = 0) => {
             if (inFlight || cancelled) return;
             inFlight = true;
             fetch('/api/cmsv6/vehicles')
@@ -442,10 +453,12 @@ export default function GpsTrackingPage() {
                         if (data.master_summary) setMasterSummary(data.master_summary);
                         const mapped = data.vehicles.map(mapCmsVehicleToGpsVehicle);
                         setFleet(mapped);
+                        setIsFleetSynced(true);
+                        setFleetSyncError(null);
 
                         if (isInitialLoad) {
                             isInitialLoad = false;
-                            const onlineUnit = mapped.find((u: GpsVehicle) => u.dashcam_status === 'AVAILABLE' && u.plateNo.startsWith('HPA'))
+                            const onlineUnit = mapped.find((u: GpsVehicle) => u.dashcam_status === 'AVAILABLE' && (u.site === 'KJA' || u.site === 'BDA' || u.site === 'HPA'))
                                             || mapped.find((u: GpsVehicle) => u.dashcam_status === 'AVAILABLE')
                                             || mapped[0];
                             if (onlineUnit) {
@@ -457,14 +470,21 @@ export default function GpsTrackingPage() {
                         }
                     }
                 })
-                .catch(() => {})
+                .catch((err) => {
+                    if (cancelled) return;
+                    setFleetSyncError(err?.message || 'Gagal sinkronisasi server CMSV6');
+                    if (attempt < 4) {
+                        retryTimer = setTimeout(() => fetchVehicles(attempt + 1), 2500);
+                    }
+                })
                 .finally(() => { inFlight = false; });
         };
 
-        fetchVehicles();
-        const interval = setInterval(fetchVehicles, 15000);
+        fetchVehicles(0);
+        const interval = setInterval(() => fetchVehicles(0), 15000);
         return () => {
             cancelled = true;
+            if (retryTimer) clearTimeout(retryTimer);
             clearInterval(interval);
         };
     }, []);
@@ -472,12 +492,13 @@ export default function GpsTrackingPage() {
     const statusCounts = useMemo(() => {
         const siteList = fleet.filter(v => selectedSite === 'ALL' || v.site === selectedSite);
         const total = siteList.length;
+        const cmsv6 = siteList.filter(v => v.has_dashcam !== false && v.dashcam_status !== 'NOT_AVAILABLE').length;
         const online = siteList.filter(v => v.dashcam_status === 'AVAILABLE').length;
         const offline = total - online;
         const working = siteList.filter(v => ['WORKING', 'TRAVEL_ISI', 'TRAVEL_KOSONG'].includes(v.status)).length;
         const standby = siteList.filter(v => ['STANDBY', 'IDLING', 'PARKED', 'ISOMA', 'CHANGE_SHIFT'].includes(v.status)).length;
         const breakdown = siteList.filter(v => ['BREAKDOWN', 'MAINTENANCE'].includes(v.status)).length;
-        return { total, online, offline, working, standby, breakdown };
+        return { total, cmsv6, online, offline, working, standby, breakdown };
     }, [fleet, selectedSite]);
 
     const handleToggleCheckUnit = (id: string) => {
@@ -714,7 +735,8 @@ export default function GpsTrackingPage() {
     // Sinkronisasi fokus peta saat pemilihan site konsesi berubah
     useEffect(() => {
         if (selectedSite !== 'ALL') {
-            const firstUnit = fleet.find(u => u.site === selectedSite);
+            const firstUnit = fleet.find(u => u.site === selectedSite && u.telemetry.hasRealGps)
+                || fleet.find(u => u.site === selectedSite);
             if (firstUnit) {
                 setSelectedVehicleId(firstUnit.id);
                 setMapCenter([firstUnit.telemetry.latitude, firstUnit.telemetry.longitude]);
@@ -732,6 +754,7 @@ export default function GpsTrackingPage() {
     const filteredFleet = useMemo(() => {
         return fleet.filter(unit => {
             if (selectedSite !== 'ALL' && unit.site !== selectedSite) return false;
+            if (statusFilter === 'CMSV6' && (unit.has_dashcam === false || unit.dashcam_status === 'NOT_AVAILABLE')) return false;
             if (statusFilter === 'ONLINE' && unit.dashcam_status !== 'AVAILABLE') return false;
             if (statusFilter === 'OFFLINE' && unit.dashcam_status === 'AVAILABLE') return false;
             if (statusFilter === 'WORKING' && !['WORKING', 'TRAVEL_ISI', 'TRAVEL_KOSONG'].includes(unit.status)) return false;
@@ -856,7 +879,11 @@ export default function GpsTrackingPage() {
                                         <h3 className="text-xs font-bold uppercase tracking-wider text-gray-900 leading-tight">
                                             Armada Tambang
                                         </h3>
-                                        <p className="text-[11px] text-gray-400">Total {fleet.length} Unit Terdaftar</p>
+                                        <p className="text-[11px] text-gray-400">
+                                            {isFleetSynced
+                                                ? `Total ${fleet.length} Unit (${statusCounts.cmsv6} Server CMSV6)`
+                                                : (fleetSyncError ? 'Gagal memuat penuh, mencoba ulang...' : 'Memuat unit server CMSV6...')}
+                                        </p>
                                     </div>
                                 </div>
                                 <span className="text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full font-mono">
@@ -894,6 +921,7 @@ export default function GpsTrackingPage() {
                                     title="Filter status armada"
                                 >
                                     <option value="ALL">Semua ({statusCounts.total})</option>
+                                    <option value="CMSV6">Terpasang GPS / CMSV6 ({statusCounts.cmsv6})</option>
                                     <option value="ONLINE">Online ({statusCounts.online})</option>
                                     <option value="OFFLINE">Offline ({statusCounts.offline})</option>
                                     <option value="WORKING">Working ({statusCounts.working})</option>
@@ -1346,8 +1374,10 @@ export default function GpsTrackingPage() {
                                         );
                                     })}
 
-                                    {/* Plot Posisi Seluruh Armada Aktif: Gambar Vehicle Berarah + Munculkan Kode & Speed Hanya Saat Diklik */}
-                                    {filteredFleet.map(unit => {
+                                    {/* Plot Posisi Seluruh Armada GPS/CMSV6 Aktif (hindari 700+ pin dummy menumpuk di peta) */}
+                                    {filteredFleet
+                                        .filter(u => u.telemetry.hasRealGps || u.id === selectedVehicleId)
+                                        .map(unit => {
                                         const isSelected = unit.id === selectedVehicleId;
                                         const isInspected = inspectedMapUnitId === unit.id;
                                         const dotHex = unit.dashcam_status === 'AVAILABLE' ? '#10B981' : unit.dashcam_status === 'LOST_CONNECTION' ? '#F43F5E' : '#64748B';

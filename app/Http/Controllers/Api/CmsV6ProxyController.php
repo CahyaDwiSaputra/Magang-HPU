@@ -121,8 +121,49 @@ class CmsV6ProxyController extends Controller
     public function vehicles(Request $request): \Symfony\Component\HttpFoundation\Response
     {
         $dashcamOnly = $request->boolean('dashcam_only', false);
-        $client = new \App\Services\CmsV6Client(15);
+        $client = new \App\Services\CmsV6Client(10);
         $vehicles = \App\Services\CmsV6Client::loadBaseFleet();
+
+        // Sinkronisasi ringan daftar unit resmi CMSV6 (cache 10 menit) agar unit baru dari 10.10.0.33 langsung muncul
+        $authVehicles = Cache::remember('cmsv6_auth_vehicles_v1', 600, fn() => $client->fetchAuthorizedVehicles());
+        if (!empty($authVehicles)) {
+            $byPlate = [];
+            foreach ($vehicles as $idx => $row) {
+                $p = strtoupper(trim((string) ($row['plateNo'] ?? ($row['id'] ?? ''))));
+                if ($p !== '') $byPlate[$p] = $idx;
+            }
+            $missing = [];
+            foreach ($authVehicles as $info) {
+                $nm = trim((string) ($info['name'] ?? ''));
+                if ($nm === '') continue;
+                $k = strtoupper($nm);
+                if (!isset($byPlate[$k])) {
+                    $missing[] = $info;
+                }
+            }
+            if (!empty($missing)) {
+                $cap = array_slice($missing, 0, 50);
+                $resolved = $client->resolvePlatesBatch(array_map(fn($x) => (string) $x['name'], $cap));
+                $changed = false;
+                foreach ($cap as $info) {
+                    $nm = trim((string) ($info['name'] ?? ''));
+                    $st = $resolved[strtoupper($nm)] ?? null;
+                    if (!empty($st['id'])) {
+                        $vehicles[] = \App\Services\CmsV6Client::buildFleetEntry(
+                            $nm,
+                            (string) $st['id'],
+                            (string) ($info['companyName'] ?? ''),
+                            isset($info['id']) ? (string) $info['id'] : null
+                        );
+                        $changed = true;
+                    }
+                }
+                if ($changed) {
+                    \App\Services\CmsV6Client::saveBaseFleet($vehicles);
+                }
+            }
+        }
+
         if (empty($vehicles)) {
             $vehicles = [
                 ['id' => 'HPA-CWR-DT44123XC', 'plateNo' => 'HPA-CWR-DT44123XC', 'deviceNo' => '240078921470', 'type' => 'DT', 'site' => 'HPA', 'model' => 'Dump Truck Hauling (44123XC)'],
@@ -140,27 +181,29 @@ class CmsV6ProxyController extends Controller
         $truckFactorMap = $mergedFleet['truck_factor_map'];
         $masterSummary  = $mergedFleet['master_summary'];
 
-        // Ambil status real-time langsung dari server CMSV6 HPU Monitoring (10.10.0.33:8088)
+        // Ambil status real-time paralel + fallback ke snapshot terakhir jika jaringan CMSV6 sempat putus
         $statusMap = Cache::remember('cmsv6_online_map_v6', 45, function() use ($vehicles, $client) {
-            $map = [];
+            $map = Cache::get('cmsv6_online_map_last_v1', []);
             $devIds = array_values(array_filter(
                 array_column($vehicles, 'deviceNo'),
                 fn($d) => $d && !str_starts_with((string) $d, 'NO-DEV-')
             ));
+            $freshCount = 0;
             foreach ($client->getDeviceStatusBatch($devIds) as $id => $st) {
+                $freshCount++;
                 $s1 = (int) ($st['s1'] ?? 0);
                 $s2 = (int) ($st['s2'] ?? 0);
-                                $rawLat = isset($st['lat']) ? $st['lat'] / 1000000.0 : null;
-                                $rawLng = isset($st['lng']) ? $st['lng'] / 1000000.0 : null;
-                                // Abaikan koordinat default pabrik di luar Indonesia (mis. Shenzhen 22.63, 113.92 sebelum GPS lock)
-                                $inIndonesia = $rawLat !== null && $rawLng !== null
-                                    && $rawLat >= -12.0 && $rawLat <= 8.0 && $rawLng >= 94.0 && $rawLng <= 142.0;
-                                $map[$id] = [
-                                    'ol'         => ($st['ol'] ?? 0) == 1,
-                                    'sp'         => ($st['sp'] ?? 0) / 10.0,
-                                    'gt'         => $st['gt'] ?? null,
-                                    'lat'        => $inIndonesia ? $rawLat : null,
-                                    'lng'        => $inIndonesia ? $rawLng : null,
+                $rawLat = isset($st['lat']) ? $st['lat'] / 1000000.0 : null;
+                $rawLng = isset($st['lng']) ? $st['lng'] / 1000000.0 : null;
+                // Abaikan koordinat default pabrik di luar Indonesia (mis. Shenzhen 22.63, 113.92 sebelum GPS lock)
+                $inIndonesia = $rawLat !== null && $rawLng !== null
+                    && $rawLat >= -12.0 && $rawLat <= 8.0 && $rawLng >= 94.0 && $rawLng <= 142.0;
+                $map[$id] = [
+                    'ol'         => ($st['ol'] ?? 0) == 1,
+                    'sp'         => ($st['sp'] ?? 0) / 10.0,
+                    'gt'         => $st['gt'] ?? null,
+                    'lat'        => $inIndonesia ? $rawLat : null,
+                    'lng'        => $inIndonesia ? $rawLng : null,
                     'heading'    => (int) ($st['hx'] ?? 0),
                     'engine_on'  => ($s1 & 1) === 1,
                     'pto_on'     => ($s2 & 1) === 1,
@@ -168,6 +211,9 @@ class CmsV6ProxyController extends Controller
                     'odometer'   => round(((float) ($st['lc'] ?? 0)) / 1000.0, 2),
                     'satellites' => (int) ($st['gd'] ?? 0),
                 ];
+            }
+            if ($freshCount > 0) {
+                Cache::put('cmsv6_online_map_last_v1', $map, now()->addHours(12));
             }
             return $map;
         });
@@ -488,6 +534,7 @@ class CmsV6ProxyController extends Controller
         $payload = [
             'result'                => 0,
             'total'                 => count($vehicles),
+            'cmsv6_count'           => $availCount + $lostCount,
             'available_count'       => $availCount,
             'lost_connection_count' => $lostCount,
             'not_available_count'   => $notAvailCount,
